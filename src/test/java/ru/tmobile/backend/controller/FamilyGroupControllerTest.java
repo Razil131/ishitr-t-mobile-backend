@@ -13,9 +13,11 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import org.junit.jupiter.api.AfterEach;
@@ -29,18 +31,36 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import ru.tmobile.backend.dto.familyGroup.AddMemberRequest;
+import ru.tmobile.backend.dto.familyGroup.AuditLogEntry;
+import ru.tmobile.backend.dto.familyGroup.BatchUpdateLimitsRequest;
+import ru.tmobile.backend.dto.familyGroup.BatchUpdateLimitsResponse;
+import ru.tmobile.backend.dto.familyGroup.DailyUsageEntry;
 import ru.tmobile.backend.dto.familyGroup.FamilyGroupCreateRequest;
+import ru.tmobile.backend.dto.familyGroup.ForecastResponse;
 import ru.tmobile.backend.dto.familyGroup.GroupDetailResponse;
+import ru.tmobile.backend.dto.familyGroup.GroupLimitsResponse;
+import ru.tmobile.backend.dto.familyGroup.HistoryResponse;
+import ru.tmobile.backend.dto.familyGroup.LimitUpdateItem;
+import ru.tmobile.backend.dto.familyGroup.MemberForecast;
+import ru.tmobile.backend.dto.familyGroup.MemberLimitResult;
+import ru.tmobile.backend.dto.familyGroup.MemberLimits;
+import ru.tmobile.backend.dto.familyGroup.MemberUsageStat;
+import ru.tmobile.backend.dto.familyGroup.PaginationInfo;
+import ru.tmobile.backend.dto.familyGroup.PeriodInfo;
+import ru.tmobile.backend.dto.familyGroup.PeriodListResponse;
 import ru.tmobile.backend.dto.familyGroup.SetLimitRequest;
+import ru.tmobile.backend.dto.familyGroup.StatisticsResponse;
 import ru.tmobile.backend.dto.familyGroup.TransferOwnershipRequest;
 import ru.tmobile.backend.dto.familyGroup.TransferPendingInfo;
 import ru.tmobile.backend.dto.familyGroup.TransferPendingResponse;
+import ru.tmobile.backend.dto.familyGroup.UserLimitDetail;
 import ru.tmobile.backend.dto.familyGroup.UserLimitResponse;
 import ru.tmobile.backend.entity.FamilyGroupEntity;
 import ru.tmobile.backend.entity.FamilyGroupEntity.GroupStatus;
 import ru.tmobile.backend.entity.GroupMemberEntity;
 import ru.tmobile.backend.entity.GroupMemberEntity.MemberStatus;
 import ru.tmobile.backend.entity.UserEntity;
+import ru.tmobile.backend.exception.AuthorizationException;
 import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.exception.GlobalExceptionHandler;
 import ru.tmobile.backend.repository.FamilyGroupRepository;
@@ -49,6 +69,10 @@ import ru.tmobile.backend.repository.UserRepository;
 import ru.tmobile.backend.security.AuthContext;
 import ru.tmobile.backend.service.FamilyGroupService;
 import ru.tmobile.backend.service.GroupDetailsService;
+import ru.tmobile.backend.service.GroupForecastService;
+import ru.tmobile.backend.service.GroupHistoryService;
+import ru.tmobile.backend.service.GroupPeriodService;
+import ru.tmobile.backend.service.GroupStatisticsService;
 import ru.tmobile.backend.service.UserLimitService;
 
 class FamilyGroupControllerTest {
@@ -59,6 +83,10 @@ class FamilyGroupControllerTest {
     GroupMemberRepository memberRepository;
     UserRepository userRepository;
     UserLimitService userLimitService;
+    GroupPeriodService groupPeriodService;
+    GroupStatisticsService groupStatisticsService;
+    GroupForecastService groupForecastService;
+    GroupHistoryService groupHistoryService;
     ObjectMapper json;
 
     @BeforeEach void up() {
@@ -68,9 +96,14 @@ class FamilyGroupControllerTest {
         memberRepository = mock(GroupMemberRepository.class);
         userRepository = mock(UserRepository.class);
         userLimitService = mock(UserLimitService.class);
+        groupPeriodService = mock(GroupPeriodService.class);
+        groupStatisticsService = mock(GroupStatisticsService.class);
+        groupForecastService = mock(GroupForecastService.class);
+        groupHistoryService = mock(GroupHistoryService.class);
         mockMvc = MockMvcBuilders.standaloneSetup(
                 new FamilyGroupController(
-                    familyGroupService, groupDetailsService, groupRepository, memberRepository, userRepository, userLimitService))
+                    familyGroupService, groupDetailsService, groupRepository, memberRepository, userRepository,
+                    userLimitService, groupPeriodService, groupStatisticsService, groupForecastService, groupHistoryService))
             .setControllerAdvice(new GlobalExceptionHandler())
             .build();
         json = new ObjectMapper();
@@ -403,5 +436,355 @@ class FamilyGroupControllerTest {
         mockMvc.perform(post("/api/v1/groups/5/members/1/exclude"))
             .andExpect(status().isConflict())
             .andExpect(jsonPath("$.error.code").value("CANNOT_EXCLUDE_SELF"));
+    }
+
+    private GroupLimitsResponse limitsResponse(long groupId, long userId) {
+        return new GroupLimitsResponse(groupId, List.of(
+            new MemberLimits(userId, "+7001", "Иван", "OWNER", List.of(
+                new UserLimitDetail("TRAFFIC", 50.0, 10.0, "NOT_SET"),
+                new UserLimitDetail("MINUTES", 1000.0, 200.0, "ACTIVE")
+            ))
+        ));
+    }
+
+    @Test void getGroupLimitsReturns200AndDelegatesToService() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(1L, "OWNER"));
+        FamilyGroupEntity g = grp(5L, 1L);
+        when(groupRepository.findByIdAndStatus(5L, GroupStatus.ACTIVE)).thenReturn(Optional.of(g));
+        when(groupDetailsService.toLimitResponse(g, 1L)).thenReturn(limitsResponse(5L, 1L));
+
+        mockMvc.perform(get("/api/v1/groups/5/limits"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.group_id").value(5))
+            .andExpect(jsonPath("$.members").isArray())
+            .andExpect(jsonPath("$.members[0].user_id").value(1))
+            .andExpect(jsonPath("$.members[0].phone_number").value("+7001"))
+            .andExpect(jsonPath("$.members[0].name").value("Иван"))
+            .andExpect(jsonPath("$.members[0].role").value("OWNER"))
+            .andExpect(jsonPath("$.members[0].limits[0].resource_type").value("TRAFFIC"))
+            .andExpect(jsonPath("$.members[0].limits[0].limit_value").value(50.0))
+            .andExpect(jsonPath("$.members[0].limits[0].used_value").value(10.0))
+            .andExpect(jsonPath("$.members[0].limits[0].status").value("NOT_SET"));
+        verify(groupDetailsService).toLimitResponse(g, 1L);
+    }
+
+    @Test void getGroupLimitsReturns404WhenGroupNotActive() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(1L, "OWNER"));
+        when(groupRepository.findByIdAndStatus(99L, GroupStatus.ACTIVE)).thenReturn(Optional.empty());
+
+        mockMvc.perform(get("/api/v1/groups/99/limits"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error.code").value("GROUP_NOT_FOUND"));
+    }
+
+    @Test void getGroupLimitsReturns401WithoutAuth() throws Exception {
+        FamilyGroupEntity g = grp(5L, 1L);
+        when(groupRepository.findByIdAndStatus(5L, GroupStatus.ACTIVE)).thenReturn(Optional.of(g));
+
+        mockMvc.perform(get("/api/v1/groups/5/limits"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+    }
+
+    @Test void getGroupLimitsReturns403ForNonMember() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        FamilyGroupEntity g = grp(5L, 1L);
+        when(groupRepository.findByIdAndStatus(5L, GroupStatus.ACTIVE)).thenReturn(Optional.of(g));
+        when(groupDetailsService.toLimitResponse(g, 9L))
+            .thenThrow(new BusinessRuleViolationException(
+                "FORBIDDEN", "User is not a member of group", HttpStatus.FORBIDDEN));
+
+        mockMvc.perform(get("/api/v1/groups/5/limits"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+    }
+    @Test void batchUpdateLimitsReturns200WithResults() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(1L, "OWNER"));
+        BatchUpdateLimitsResponse response = new BatchUpdateLimitsResponse(5L, List.of(
+            new MemberLimitResult(2L, "TRAFFIC", "APPLIED", null,
+                new UserLimitDetail("TRAFFIC", 100.0, 10.0, "ACTIVE")),
+            new MemberLimitResult(3L, "MINUTES", "REJECTED", "MEMBER_NOT_ACTIVE", null)
+        ));
+        when(userLimitService.batchSetMemberLimits(eq(5L), any(), eq(1L))).thenReturn(response);
+
+        BatchUpdateLimitsRequest request = new BatchUpdateLimitsRequest(List.of(
+            new LimitUpdateItem(2L, List.of(new SetLimitRequest("TRAFFIC", 100.0))),
+            new LimitUpdateItem(3L, List.of(new SetLimitRequest("MINUTES", 200.0)))
+        ));
+
+        mockMvc.perform(put("/api/v1/groups/5/limits")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(request)))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.group_id").value(5))
+            .andExpect(jsonPath("$.results").isArray())
+            .andExpect(jsonPath("$.results.length()").value(2))
+            .andExpect(jsonPath("$.results[0].user_id").value(2))
+            .andExpect(jsonPath("$.results[0].resource_type").value("TRAFFIC"))
+            .andExpect(jsonPath("$.results[0].status").value("APPLIED"))
+            .andExpect(jsonPath("$.results[0].limit.limit_value").value(100.0))
+            .andExpect(jsonPath("$.results[1].user_id").value(3))
+            .andExpect(jsonPath("$.results[1].status").value("REJECTED"))
+            .andExpect(jsonPath("$.results[1].error_code").value("MEMBER_NOT_ACTIVE"));
+        verify(userLimitService).batchSetMemberLimits(eq(5L), any(), eq(1L));
+    }
+
+    @Test void batchUpdateLimitsReturns401WithoutAuth() throws Exception {
+        BatchUpdateLimitsRequest request = new BatchUpdateLimitsRequest(List.of(
+            new LimitUpdateItem(2L, List.of(new SetLimitRequest("TRAFFIC", 100.0)))
+        ));
+
+        mockMvc.perform(put("/api/v1/groups/5/limits")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(request)))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+    }
+
+    @Test void batchUpdateLimitsReturns403ForNonOwner() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        doThrow(new BusinessRuleViolationException("FORBIDDEN", "Only group owner can perform this action", HttpStatus.FORBIDDEN))
+            .when(userLimitService).batchSetMemberLimits(eq(5L), any(), eq(9L));
+
+        BatchUpdateLimitsRequest request = new BatchUpdateLimitsRequest(List.of(
+            new LimitUpdateItem(2L, List.of(new SetLimitRequest("TRAFFIC", 100.0)))
+        ));
+
+        mockMvc.perform(put("/api/v1/groups/5/limits")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(request)))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+    }
+
+    @Test void batchUpdateLimitsReturns409WhenGroupDisbanded() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(1L, "OWNER"));
+        doThrow(new BusinessRuleViolationException("GROUP_DISBANDED", "Group is disbanded", HttpStatus.CONFLICT))
+            .when(userLimitService).batchSetMemberLimits(eq(5L), any(), eq(1L));
+
+        BatchUpdateLimitsRequest request = new BatchUpdateLimitsRequest(List.of(
+            new LimitUpdateItem(2L, List.of(new SetLimitRequest("TRAFFIC", 100.0)))
+        ));
+
+        mockMvc.perform(put("/api/v1/groups/5/limits")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(json.writeValueAsString(request)))
+            .andExpect(status().isConflict())
+            .andExpect(jsonPath("$.error.code").value("GROUP_DISBANDED"));
+    }
+    
+    @Test void getPeriodsReturns200WithPeriodList() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        PeriodListResponse response = new PeriodListResponse(5L, List.of(
+            new PeriodInfo(
+                11L,
+                OffsetDateTime.of(2026, 11, 1, 0, 0, 0, 0, ZoneOffset.UTC),
+                OffsetDateTime.of(2026, 11, 30, 23, 59, 59, 0, ZoneOffset.UTC),
+                "ACTIVE", true, 100L, "Бюджетный", 30.72, 1500L),
+            new PeriodInfo(
+                10L,
+                OffsetDateTime.of(2026, 10, 1, 0, 0, 0, 0, ZoneOffset.UTC),
+                OffsetDateTime.of(2026, 10, 31, 23, 59, 59, 0, ZoneOffset.UTC),
+                "ARCHIVED", false, 100L, "Бюджетный", 30.72, 1500L)
+        ));
+        when(groupPeriodService.getPeriods(5L, 9L)).thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/groups/5/periods"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.group_id").value(5))
+            .andExpect(jsonPath("$.periods.length()").value(2))
+            .andExpect(jsonPath("$.periods[0].period_id").value(11))
+            .andExpect(jsonPath("$.periods[0].status").value("ACTIVE"))
+            .andExpect(jsonPath("$.periods[0].is_current").value(true))
+            .andExpect(jsonPath("$.periods[0].package_id").value(100))
+            .andExpect(jsonPath("$.periods[0].package_name").value("Бюджетный"))
+            .andExpect(jsonPath("$.periods[0].total_traffic_gb").value(30.72))
+            .andExpect(jsonPath("$.periods[0].total_minutes").value(1500))
+            .andExpect(jsonPath("$.periods[1].period_id").value(10))
+            .andExpect(jsonPath("$.periods[1].status").value("ARCHIVED"))
+            .andExpect(jsonPath("$.periods[1].is_current").value(false));
+        verify(groupPeriodService).getPeriods(5L, 9L);
+    }
+
+    @Test void getPeriodsReturns401WithoutAuth() throws Exception {
+        mockMvc.perform(get("/api/v1/groups/5/periods"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+        verify(groupPeriodService, never()).getPeriods(eq(5L), any());
+    }
+
+    @Test void getPeriodsReturns403ForNonMember() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupPeriodService.getPeriods(5L, 9L))
+            .thenThrow(new AuthorizationException("FORBIDDEN", "User is not a member of the group"));
+
+        mockMvc.perform(get("/api/v1/groups/5/periods"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+    }
+
+    @Test void getPeriodsReturns404WhenGroupNotFound() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupPeriodService.getPeriods(5L, 9L))
+            .thenThrow(new BusinessRuleViolationException(
+                "GROUP_NOT_FOUND", "Group not found", HttpStatus.NOT_FOUND));
+
+        mockMvc.perform(get("/api/v1/groups/5/periods"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error.code").value("GROUP_NOT_FOUND"));
+    }
+
+    @Test void getStatisticsReturns200WithQueryParams() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        StatisticsResponse response = new StatisticsResponse(
+            5L, 11L,
+            OffsetDateTime.of(2026, 11, 1, 0, 0, 0, 0, ZoneOffset.UTC),
+            OffsetDateTime.of(2026, 11, 30, 23, 59, 59, 0, ZoneOffset.UTC),
+            false,
+            List.of(new MemberUsageStat(
+                9L, "+7009", "Иван", 2.5, 25L,
+                List.of(new DailyUsageEntry(LocalDate.of(2026, 11, 15), 2.5, 25L)))));
+        when(groupStatisticsService.getStatistics(5L, 9L, 11L, "TRAFFIC")).thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/groups/5/statistics")
+                .param("period_id", "11")
+                .param("resource_type", "TRAFFIC"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.group_id").value(5))
+            .andExpect(jsonPath("$.period_id").value(11))
+            .andExpect(jsonPath("$.period_start").exists())
+            .andExpect(jsonPath("$.period_end").exists())
+            .andExpect(jsonPath("$.is_archived").value(false))
+            .andExpect(jsonPath("$.members[0].user_id").value(9))
+            .andExpect(jsonPath("$.members[0].total_traffic_gb").value(2.5))
+            .andExpect(jsonPath("$.members[0].total_minutes").value(25))
+            .andExpect(jsonPath("$.members[0].daily[0].date").value("2026-11-15"));
+        verify(groupStatisticsService).getStatistics(5L, 9L, 11L, "TRAFFIC");
+    }
+
+    @Test void getStatisticsReturns401WithoutAuth() throws Exception {
+        mockMvc.perform(get("/api/v1/groups/5/statistics"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+    }
+
+    @Test void getStatisticsReturns403ForNonMember() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupStatisticsService.getStatistics(5L, 9L, null, null))
+            .thenThrow(new AuthorizationException("FORBIDDEN", "User is not a member of the group"));
+
+        mockMvc.perform(get("/api/v1/groups/5/statistics"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+    }
+
+    @Test void getStatisticsReturns404ForUnknownPeriod() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupStatisticsService.getStatistics(5L, 9L, 99L, null))
+            .thenThrow(new BusinessRuleViolationException(
+                "PERIOD_NOT_FOUND", "Period not found", HttpStatus.NOT_FOUND));
+
+        mockMvc.perform(get("/api/v1/groups/5/statistics").param("period_id", "99"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error.code").value("PERIOD_NOT_FOUND"));
+    }
+
+    @Test void getForecastReturns200WithDefaultTraffic() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        ForecastResponse response = new ForecastResponse(
+            5L, "TRAFFIC", 18.5, 2.3,
+            LocalDate.of(2026, 11, 27),
+            true,
+            OffsetDateTime.of(2026, 11, 30, 23, 59, 59, 0, ZoneOffset.UTC),
+            List.of(new MemberForecast(9L, "+7009", "Иван", 0.75,
+                LocalDate.of(2026, 11, 29), true)));
+        when(groupForecastService.getForecast(5L, 9L, null)).thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/groups/5/forecast"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.group_id").value(5))
+            .andExpect(jsonPath("$.resource_type").value("TRAFFIC"))
+            .andExpect(jsonPath("$.remaining").value(18.5))
+            .andExpect(jsonPath("$.avg_daily_consumption").value(2.3))
+            .andExpect(jsonPath("$.predicted_exhaustion_date").value("2026-11-27"))
+            .andExpect(jsonPath("$.is_reliable").value(true))
+            .andExpect(jsonPath("$.period_end").exists())
+            .andExpect(jsonPath("$.members[0].user_id").value(9))
+            .andExpect(jsonPath("$.members[0].avg_daily_consumption").value(0.75));
+        verify(groupForecastService).getForecast(5L, 9L, null);
+    }
+
+    @Test void getForecastReturns401WithoutAuth() throws Exception {
+        mockMvc.perform(get("/api/v1/groups/5/forecast"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+    }
+
+    @Test void getForecastReturns403ForNonMember() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupForecastService.getForecast(5L, 9L, null))
+            .thenThrow(new AuthorizationException("FORBIDDEN", "User is not a member of the group"));
+
+        mockMvc.perform(get("/api/v1/groups/5/forecast"))
+            .andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.error.code").value("FORBIDDEN"));
+    }
+
+    @Test void getForecastReturns400ForInvalidResourceType() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupForecastService.getForecast(5L, 9L, "GB"))
+            .thenThrow(new BusinessRuleViolationException(
+                "VALIDATION_ERROR", "Invalid resource_type: GB", HttpStatus.BAD_REQUEST));
+
+        mockMvc.perform(get("/api/v1/groups/5/forecast").param("resource_type", "GB"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
+    }
+
+    @Test void getForecastReturns404ForUnknownGroup() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupForecastService.getForecast(99L, 9L, null))
+            .thenThrow(new BusinessRuleViolationException(
+                "GROUP_NOT_FOUND", "Group not found: 99", HttpStatus.NOT_FOUND));
+
+        mockMvc.perform(get("/api/v1/groups/99/forecast"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error.code").value("GROUP_NOT_FOUND"));
+    }
+        
+    @Test void getHistoryReturns200ForOwner() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        HistoryResponse response = new HistoryResponse(
+            List.of(new AuditLogEntry(
+                10L, 5L, 42L, "LIMIT_CHANGED", 9L,
+                Map.of("resource_type", "TRAFFIC", "new_limit", 10.0),
+                OffsetDateTime.of(2026, 11, 17, 14, 22, 0, 0, ZoneOffset.UTC))),
+            new PaginationInfo(1, 20, 0));
+        when(groupHistoryService.getHistory(5L, 9L, null, null)).thenReturn(response);
+
+        mockMvc.perform(get("/api/v1/groups/5/history"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.items[0].action_type").value("LIMIT_CHANGED"))
+            .andExpect(jsonPath("$.items[0].details.new_limit").value(10.0))
+            .andExpect(jsonPath("$.pagination.total").value(1));
+    }
+
+    @Test void getHistoryReturns401WithoutAuth() throws Exception {
+        AuthContext.clear();
+        mockMvc.perform(get("/api/v1/groups/5/history"))
+            .andExpect(status().isUnauthorized())
+            .andExpect(jsonPath("$.error.code").value("UNAUTHENTICATED"));
+    }
+
+    @Test void getHistoryReturns400ForInvalidLimit() throws Exception {
+        AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
+        when(groupHistoryService.getHistory(5L, 9L, 51, 0))
+            .thenThrow(new BusinessRuleViolationException(
+                "VALIDATION_ERROR", "Invalid pagination parameters", HttpStatus.BAD_REQUEST));
+
+        mockMvc.perform(get("/api/v1/groups/5/history")
+                .param("limit", "51").param("offset", "0"))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.error.code").value("VALIDATION_ERROR"));
     }
 }

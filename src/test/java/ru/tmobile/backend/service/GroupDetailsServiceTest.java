@@ -14,9 +14,12 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 
 import ru.tmobile.backend.dto.familyGroup.GroupDetailResponse;
+import ru.tmobile.backend.dto.familyGroup.GroupLimitsResponse;
 import ru.tmobile.backend.dto.familyGroup.GroupMemberDetail;
+import ru.tmobile.backend.dto.familyGroup.MemberLimits;
 import ru.tmobile.backend.dto.familyGroup.UserLimitDetail;
 import ru.tmobile.backend.entity.FamilyGroupEntity;
 import ru.tmobile.backend.entity.GroupMemberEntity;
@@ -28,6 +31,7 @@ import ru.tmobile.backend.entity.UserEntity;
 import ru.tmobile.backend.entity.UserLimitEntity;
 import ru.tmobile.backend.entity.UserUsageEntity;
 import ru.tmobile.backend.entity.enums.ResourceType;
+import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.repository.GroupMemberRepository;
 import ru.tmobile.backend.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.repository.ServicePackageRepository;
@@ -209,5 +213,110 @@ class GroupDetailsServiceTest {
         assertThat(result.members().get(0).phoneNumber()).isNull();
         assertThat(result.members().get(0).name()).isNull();
         assertThat(findLimit(result.members().get(0), ResourceType.TRAFFIC).limitValue()).isEqualTo(0d);
+    }
+
+    @Test void toLimitResponseOwnerSeesAllActiveMembers() {
+        when(virtualClockService.instant()).thenReturn(
+            OffsetDateTime.of(2026, 4, 10, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
+        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
+            .thenReturn(List.of(
+                member(1L, MemberRole.OWNER, MemberStatus.ACTIVE),
+                member(2L, MemberRole.MEMBER, MemberStatus.ACTIVE)));
+        when(userRepository.findByIdIn(List.of(1L, 2L)))
+            .thenReturn(List.of(user(1L, "+7001", "Иван"), user(2L, "+7002", "Пётр")));
+        stubPackage(50d, 1000L);
+        when(userLimitRepository.findAllByGroupId(10L)).thenReturn(List.of(
+            limit(1L, ResourceType.TRAFFIC, 20d, false),
+            limit(2L, ResourceType.MINUTES, 500d, true)));
+        when(userUsageRepository.findAllByGroupIdAndPeriodId(10L, 4L)).thenReturn(List.of(
+            usage(1L, ResourceType.TRAFFIC, 5d),
+            usage(2L, ResourceType.MINUTES, 300d)));
+
+        GroupLimitsResponse result = service.toLimitResponse(group(), 1L);
+
+        assertThat(result.groupId()).isEqualTo(10L);
+        assertThat(result.members()).hasSize(2);
+
+        MemberLimits owner = result.members().get(0);
+        assertThat(owner.userId()).isEqualTo(1L);
+        assertThat(owner.phoneNumber()).isEqualTo("+7001");
+        assertThat(owner.name()).isEqualTo("Иван");
+        assertThat(owner.role()).isEqualTo("OWNER");
+
+        UserLimitDetail ownerTraffic = owner.limits().stream()
+            .filter(l -> l.resourceType().equals("TRAFFIC")).findFirst().orElseThrow();
+        assertThat(ownerTraffic.status()).isEqualTo("ACTIVE");
+        assertThat(ownerTraffic.limitValue()).isEqualTo(20d);
+        assertThat(ownerTraffic.usedValue()).isEqualTo(5d);
+
+        UserLimitDetail ownerMinutes = owner.limits().stream()
+            .filter(l -> l.resourceType().equals("MINUTES")).findFirst().orElseThrow();
+        assertThat(ownerMinutes.status()).isEqualTo("NOT_SET");
+        assertThat(ownerMinutes.limitValue()).isEqualTo(1000d); // 100% тарифа
+    }
+
+    @Test void toLimitResponseMemberSeesOnlySelf() {
+        when(virtualClockService.instant()).thenReturn(
+            OffsetDateTime.of(2026, 1, 15, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
+        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
+            .thenReturn(List.of(
+                member(1L, MemberRole.OWNER, MemberStatus.ACTIVE),
+                member(2L, MemberRole.MEMBER, MemberStatus.ACTIVE)));
+        when(userRepository.findByIdIn(List.of(2L)))
+            .thenReturn(List.of(user(2L, "+7002", "Пётр")));
+        stubPackage(50d, 1000L);
+        when(userLimitRepository.findAllByGroupId(10L)).thenReturn(List.of());
+        when(userUsageRepository.findAllByGroupIdAndPeriodId(10L, 1L)).thenReturn(List.of());
+
+        GroupLimitsResponse result = service.toLimitResponse(group(), 2L);
+
+        assertThat(result.members()).hasSize(1);
+        assertThat(result.members().get(0).userId()).isEqualTo(2L);
+        assertThat(result.members().get(0).role()).isEqualTo("MEMBER");
+        // Оба лимита NOT_SET = 100% тарифа
+        result.members().get(0).limits().forEach(l -> {
+            assertThat(l.status()).isEqualTo("NOT_SET");
+        });
+        UserLimitDetail traffic = result.members().get(0).limits().stream()
+            .filter(l -> l.resourceType().equals("TRAFFIC")).findFirst().orElseThrow();
+        assertThat(traffic.limitValue()).isEqualTo(50d);
+    }
+
+    @Test void toLimitResponseThrowsForbiddenForNonMember() {
+        when(virtualClockService.instant()).thenReturn(
+            OffsetDateTime.of(2026, 1, 15, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
+        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
+            .thenReturn(List.of(member(1L, MemberRole.OWNER, MemberStatus.ACTIVE)));
+
+        org.assertj.core.api.Assertions.assertThatThrownBy(
+                () -> service.toLimitResponse(group(), 99L))
+            .isInstanceOf(BusinessRuleViolationException.class)
+            .satisfies(ex -> {
+                BusinessRuleViolationException br = (BusinessRuleViolationException) ex;
+                assertThat(br.getErrorCode()).isEqualTo("FORBIDDEN");
+                assertThat(br.getHttpStatus()).isEqualTo(HttpStatus.FORBIDDEN);
+            });
+    }
+
+    @Test void toLimitResponseMarksBlockedWhenLimitIsBlocked() {
+        when(virtualClockService.instant()).thenReturn(
+            OffsetDateTime.of(2026, 2, 1, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
+        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
+            .thenReturn(List.of(member(1L, MemberRole.OWNER, MemberStatus.ACTIVE)));
+        when(userRepository.findByIdIn(List.of(1L)))
+            .thenReturn(List.of(user(1L, "+7001", "Иван")));
+        stubPackage(50d, 1000L);
+        when(userLimitRepository.findAllByGroupId(10L)).thenReturn(List.of(
+            limit(1L, ResourceType.TRAFFIC, 10d, true))); // isBlocked = true
+        when(userUsageRepository.findAllByGroupIdAndPeriodId(10L, 2L)).thenReturn(List.of(
+            usage(1L, ResourceType.TRAFFIC, 10d)));
+
+        GroupLimitsResponse result = service.toLimitResponse(group(), 1L);
+
+        UserLimitDetail blocked = result.members().get(0).limits().stream()
+            .filter(l -> l.resourceType().equals("TRAFFIC")).findFirst().orElseThrow();
+        assertThat(blocked.status()).isEqualTo("BLOCKED");
+        assertThat(blocked.limitValue()).isEqualTo(10d);
+        assertThat(blocked.usedValue()).isEqualTo(10d);
     }
 }

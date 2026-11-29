@@ -13,11 +13,17 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import lombok.RequiredArgsConstructor;
+import ru.tmobile.backend.dto.familyGroup.BatchUpdateLimitsRequest;
+import ru.tmobile.backend.dto.familyGroup.BatchUpdateLimitsResponse;
+import ru.tmobile.backend.dto.familyGroup.LimitUpdateItem;
+import ru.tmobile.backend.dto.familyGroup.MemberLimitResult;
+import ru.tmobile.backend.dto.familyGroup.SetLimitRequest;
+import ru.tmobile.backend.dto.familyGroup.UserLimitDetail;
 import ru.tmobile.backend.dto.familyGroup.UserLimitResponse;
 import ru.tmobile.backend.entity.AuditLogEntity.ActionType;
-import ru.tmobile.backend.entity.GroupMemberEntity.MemberStatus;
 import ru.tmobile.backend.entity.FamilyGroupEntity;
 import ru.tmobile.backend.entity.FamilyGroupEntity.GroupStatus;
+import ru.tmobile.backend.entity.GroupMemberEntity.MemberStatus;
 import ru.tmobile.backend.entity.UserLimitEntity;
 import ru.tmobile.backend.entity.UserUsageEntity;
 import ru.tmobile.backend.entity.enums.ResourceType;
@@ -126,6 +132,102 @@ public class UserLimitService {
             userLimitRepository.saveAll(limits);
         }
     }
+
+    @Transactional
+    public BatchUpdateLimitsResponse batchSetMemberLimits(Long groupId, 
+            BatchUpdateLimitsRequest request, Long callerId) {
+        FamilyGroupEntity group = familyGroupRepository.findById(groupId)
+            .orElseThrow(() -> new BusinessRuleViolationException(
+                "GROUP_NOT_FOUND", "Group not found", HttpStatus.NOT_FOUND
+            ));
+        
+        if (group.getStatus() != GroupStatus.ACTIVE) {
+            throw new BusinessRuleViolationException(
+                "GROUP_DISBANDED", "Group is disbanded", HttpStatus.CONFLICT);
+        }
+
+        validateOwnerAccess(group, callerId);
+
+        if (request.updates() == null || request.updates().isEmpty()) {
+            throw new BusinessRuleViolationException(
+                "EMPTY_UPDATES", "updates must not be empty", HttpStatus.BAD_REQUEST);
+        }
+
+        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        long periodId = ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(now)) + 1;
+
+        PackageTotals totals = groupSubscriptionRepository.findActiveByGroupId(groupId, now)
+            .flatMap(sub -> servicePackageRepository.findById(sub.getPackageId()))
+            .map(pkg -> new PackageTotals(pkg.getTotalTraffic(), pkg.getTotalMinutes().doubleValue()))
+            .orElse(new PackageTotals(0d, 0d));
+        
+        List<MemberLimitResult> results = new ArrayList<>();
+
+        for (LimitUpdateItem item : request.updates()) {
+            Long userId = item.userId();
+            boolean memberActive = groupMemberRepository
+                .findByGroupIdAndUserIdAndStatus(groupId, userId, MemberStatus.ACTIVE).isPresent();
+            
+            for (SetLimitRequest change : item.limits()) {
+                if (!memberActive) {
+                    results.add(new MemberLimitResult(userId, change.resourceType(), "REJECTED", "MEMBER_NOT_ACTIVE", null));
+                    continue;
+                }
+
+                ResourceType type;
+
+                try {
+                    type = ResourceType.valueOf(change.resourceType());
+                } catch (IllegalArgumentException | NullPointerException e) {
+                    results.add(new MemberLimitResult(userId, change.resourceType(), "REJECTED", "INVALID_RESOURCE_TYPE", null));
+                    continue;
+                }
+
+                double totalValue = type == ResourceType.TRAFFIC ? totals.traffic() : totals.minutes();
+                double min = totalValue * 0.05;
+                double max = totalValue;
+                Double lv = change.limitValue();
+                if (lv == null || lv < min - 1e-9 || lv > max + 1e-9) {
+                    results.add(new MemberLimitResult(userId, type.name(), "REJECTED", "INVALID_LIMIT_VALUE", null));
+                    continue;
+                }
+
+                double used = userUsageRepository
+                    .findByUserIdAndGroupIdAndPeriodIdAndResourceType(userId, groupId, periodId, type)
+                    .map(UserUsageEntity::getUsedValue)
+                    .orElse(0d);
+                UserLimitEntity limit = userLimitRepository
+                    .findByUserIdAndGroupIdAndResourceType(userId, groupId, type)
+                    .orElseGet(() -> {
+                        UserLimitEntity n = new UserLimitEntity();
+                        n.setUserId(userId);
+                        n.setGroupId(groupId);
+                        n.setResourceType(type);
+                        return n;
+                    });
+                limit.setLimitValue(lv);
+                boolean blocked = lv < used - 1e-9;
+                limit.setIsBlocked(blocked);
+                userLimitRepository.save(limit);
+
+                Map<String, Object> details = Map.of(
+                    "target_user_id", userId,
+                    "resource_type", type.name(),
+                    "limit_value", lv
+                );
+                auditService.save(auditService.log(
+                    groupId, callerId, userId, ActionType.LIMIT_CHANGED, now, details));
+
+                String status = blocked ? "BLOCKED" : (Double.compare(lv, max) == 0 ? "NOT_SET" : "ACTIVE");
+
+                UserLimitDetail detail = new UserLimitDetail(type.name(), lv, used, status);
+                results.add(new MemberLimitResult(userId, type.name(), "APPLIED", null, detail));
+            }
+        }
+        return new BatchUpdateLimitsResponse(groupId, results);
+    }
+
+    private record PackageTotals(double traffic, double minutes) {}
 
     private void validateOwnerAccess(FamilyGroupEntity group, Long callerId) {
         if (!group.getOwnerId().equals(callerId)) {

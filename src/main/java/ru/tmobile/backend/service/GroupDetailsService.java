@@ -13,7 +13,7 @@ import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
 import ru.tmobile.backend.dto.familyGroup.GroupDetailResponse;
-import ru.tmobile.backend.dto.familyGroup.GroupLimitResponse;
+import ru.tmobile.backend.dto.familyGroup.GroupLimitsResponse;
 import ru.tmobile.backend.dto.familyGroup.GroupMemberDetail;
 import ru.tmobile.backend.dto.familyGroup.MemberLimits;
 import ru.tmobile.backend.dto.familyGroup.PackageInfo;
@@ -47,7 +47,7 @@ public class GroupDetailsService {
 
     private static final YearMonth BASE_PERIOD = YearMonth.of(2026, 1);
 
-    public GroupLimitResponse toLimitResponse(FamilyGroupEntity group, Long callerId) {
+    public GroupLimitsResponse toLimitResponse(FamilyGroupEntity group, Long callerId) {
         OffsetDateTime now = virtualClockService.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
         long period = ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(now)) +1;
 
@@ -93,7 +93,7 @@ public class GroupDetailsService {
                     toLimitDetail(m.getUserId(), ResourceType.MINUTES, limitsByKeyMap, usedByKey, totalMinutes)
                 ))).toList();
         
-        return new GroupLimitResponse(group.getId(), result);
+        return new GroupLimitsResponse(group.getId(), result);
     }
 
     public GroupDetailResponse toDetailResponse(FamilyGroupEntity group) {

@@ -10,18 +10,25 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import ru.tmobile.backend.dto.familyGroup.AddMemberRequest;
+import ru.tmobile.backend.dto.familyGroup.BatchUpdateLimitsRequest;
+import ru.tmobile.backend.dto.familyGroup.BatchUpdateLimitsResponse;
 import ru.tmobile.backend.dto.familyGroup.Contact;
 import ru.tmobile.backend.dto.familyGroup.ContactsResponse;
 import ru.tmobile.backend.dto.familyGroup.FamilyGroupCreateRequest;
 import ru.tmobile.backend.dto.familyGroup.FamilyGroupResponse;
+import ru.tmobile.backend.dto.familyGroup.ForecastResponse;
 import ru.tmobile.backend.dto.familyGroup.GroupDetailResponse;
-import ru.tmobile.backend.dto.familyGroup.GroupLimitResponse;
+import ru.tmobile.backend.dto.familyGroup.GroupLimitsResponse;
+import ru.tmobile.backend.dto.familyGroup.HistoryResponse;
+import ru.tmobile.backend.dto.familyGroup.PeriodListResponse;
 import ru.tmobile.backend.dto.familyGroup.SetLimitRequest;
+import ru.tmobile.backend.dto.familyGroup.StatisticsResponse;
 import ru.tmobile.backend.dto.familyGroup.TransferOwnershipRequest;
 import ru.tmobile.backend.dto.familyGroup.TransferPendingResponse;
 import ru.tmobile.backend.dto.familyGroup.UserLimitResponse;
@@ -38,6 +45,10 @@ import ru.tmobile.backend.repository.UserRepository;
 import ru.tmobile.backend.security.AuthContext;
 import ru.tmobile.backend.service.FamilyGroupService;
 import ru.tmobile.backend.service.GroupDetailsService;
+import ru.tmobile.backend.service.GroupForecastService;
+import ru.tmobile.backend.service.GroupHistoryService;
+import ru.tmobile.backend.service.GroupPeriodService;
+import ru.tmobile.backend.service.GroupStatisticsService;
 import ru.tmobile.backend.service.UserLimitService;
 
 
@@ -53,6 +64,10 @@ public class FamilyGroupController {
     private final GroupMemberRepository memberRepository;
     private final UserRepository userRepository;
     private final UserLimitService userLimitService;
+    private final GroupPeriodService groupPeriodService;
+    private final GroupStatisticsService groupStatisticsService;
+    private final GroupForecastService groupForecastService;
+    private final GroupHistoryService groupHistoryService;
 
     @GetMapping
     public List<FamilyGroupResponse> getGroups() {
@@ -173,15 +188,70 @@ public class FamilyGroupController {
     }
 
     @GetMapping("/{groupId}/limits")
-    public GroupLimitResponse getGroupLimit(@PathVariable Long groupId) {
+    public GroupLimitsResponse getGroupLimit(@PathVariable Long groupId) {
         FamilyGroupEntity group = groupRepository.findByIdAndStatus(groupId, GroupStatus.ACTIVE)
             .orElseThrow(() -> new BusinessRuleViolationException(
                 "GROUP_NOT_FOUND", "Group not found " + groupId, HttpStatus.NOT_FOUND));
         Long callerId = AuthContext.getUserId();
         if (callerId == null) {
-            throw new AuthenticationException("UNAUTHENTICATED", "User nit authenticated");
+            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
         }
         return groupDetailsService.toLimitResponse(group, callerId);
+    }
+
+    @PutMapping("/{groupId}/limits")
+    public BatchUpdateLimitsResponse batchUpdateLimits(
+            @PathVariable Long groupId,
+            @Valid @RequestBody BatchUpdateLimitsRequest request) {
+        Long callerId = AuthContext.getUserId();
+        if (callerId == null) {
+            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
+        }
+        return userLimitService.batchSetMemberLimits(groupId, request, callerId);
+    }
+
+    @GetMapping("/{groupId}/periods")
+    public PeriodListResponse getPeriods(@PathVariable Long groupId) {
+        Long callerId = AuthContext.getUserId();
+        if (callerId == null) {
+            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
+        }
+        return groupPeriodService.getPeriods(groupId, callerId);
+    }
+
+    @GetMapping("/{groupId}/statistics")
+    public StatisticsResponse getStatistics(
+            @PathVariable Long groupId,
+            @RequestParam(name = "period_id", required = false) Long periodId,
+            @RequestParam(name = "resource_type", required = false) String resourceType) {
+        Long callerId = AuthContext.getUserId();
+        if (callerId == null) {
+            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
+        }
+        return groupStatisticsService.getStatistics(groupId, callerId, periodId, resourceType);
+    }
+
+    @GetMapping("/{groupId}/forecast")
+    public ForecastResponse getForecast(
+            @PathVariable Long groupId,
+            @RequestParam(name = "resource_type", required = false) String resourceType) {
+        Long callerId = AuthContext.getUserId();
+        if (callerId == null) {
+            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
+        }
+        return groupForecastService.getForecast(groupId, callerId, resourceType);
+    }
+
+    @GetMapping("/{groupId}/history")
+    public HistoryResponse getHistory(
+            @PathVariable Long groupId,
+            @RequestParam(name = "limit", required = false) Integer limit,
+            @RequestParam(name = "offset", required = false) Integer offset) {
+        Long callerId = AuthContext.getUserId();
+        if (callerId == null) {
+            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
+        }
+        return groupHistoryService.getHistory(groupId, callerId, limit, offset);
     }
 
     private FamilyGroupResponse toResponse(FamilyGroupEntity group) {

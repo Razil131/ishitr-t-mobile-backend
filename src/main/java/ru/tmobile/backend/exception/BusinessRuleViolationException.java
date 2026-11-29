@@ -1,7 +1,8 @@
 package ru.tmobile.backend.exception;
 
-import lombok.Getter;
 import org.springframework.http.HttpStatus;
+
+import lombok.Getter;
 
 @Getter
 public class BusinessRuleViolationException extends RuntimeException {

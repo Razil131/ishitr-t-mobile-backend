@@ -4,8 +4,7 @@ import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-import ru.tmobile.backend.security.JwtAuthenticationFilter;
-
+import ru.tmobile.backend.auth.security.JwtAuthenticationFilter;
 
 @Configuration
 public class WebConfig {

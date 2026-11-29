@@ -1,6 +1,9 @@
 package ru.tmobile.backend.exception;
 
-import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,8 +13,8 @@ import org.springframework.validation.BeanPropertyBindingResult;
 import org.springframework.validation.FieldError;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 
-import ru.tmobile.backend.dto.ErrorResponse;
-import ru.tmobile.backend.dto.auth.RequestCodeRequest;
+import ru.tmobile.backend.auth.dto.RequestCodeRequest;
+import ru.tmobile.backend.shared.dto.ErrorResponse;
 
 class GlobalExceptionHandlerTest {
     GlobalExceptionHandler handler;

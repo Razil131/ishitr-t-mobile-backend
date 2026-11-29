@@ -9,7 +9,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 
-import ru.tmobile.backend.dto.ErrorResponse;
+import ru.tmobile.backend.shared.dto.ErrorResponse;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {

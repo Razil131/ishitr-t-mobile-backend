@@ -11,8 +11,8 @@ import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory;
 import org.springframework.kafka.core.ConsumerFactory;
 import org.springframework.test.util.ReflectionTestUtils;
 
-import ru.tmobile.backend.dto.ConsumptionEventDto;
-import ru.tmobile.backend.virtual_clock.TimeSyncConsumer.TimeChangeEvent;
+import ru.tmobile.backend.clock.listener.TimeSyncConsumer.TimeChangeEvent;
+import ru.tmobile.backend.consumption.dto.ConsumptionEventDto;
 
 class KafkaConfigTest {
     KafkaConfig config;

@@ -1,5 +1,8 @@
 package ru.tmobile.backend.config;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.springframework.beans.factory.annotation.Value;
@@ -13,11 +16,9 @@ import org.springframework.kafka.listener.DefaultErrorHandler;
 import org.springframework.kafka.support.serializer.ErrorHandlingDeserializer;
 import org.springframework.kafka.support.serializer.JsonDeserializer;
 import org.springframework.util.backoff.FixedBackOff;
-import ru.tmobile.backend.dto.ConsumptionEventDto;
-import ru.tmobile.backend.virtual_clock.TimeSyncConsumer.TimeChangeEvent;
 
-import java.util.HashMap;
-import java.util.Map;
+import ru.tmobile.backend.clock.listener.TimeSyncConsumer.TimeChangeEvent;
+import ru.tmobile.backend.consumption.dto.ConsumptionEventDto;
 
 @Configuration
 @EnableKafka

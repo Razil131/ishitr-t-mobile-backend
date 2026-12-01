@@ -256,6 +256,7 @@ CREATE INDEX IF NOT EXISTS idx_group_subscriptions_package_id ON group_subscript
 CREATE INDEX IF NOT EXISTS idx_user_limits_user_id ON user_limits(user_id);
 CREATE INDEX IF NOT EXISTS idx_user_limits_group_id ON user_limits(group_id);
 CREATE INDEX IF NOT EXISTS idx_group_subscriptions_active_period ON group_subscriptions(group_id, period_start, period_end);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_group_subscriptions_group_period_start ON group_subscriptions (group_id, period_start);
 
 -- Домен #4
 CREATE INDEX IF NOT EXISTS idx_group_package_balances_group_id ON group_package_balances(group_id);

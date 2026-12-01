@@ -16,7 +16,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 
 import ru.tmobile.backend.audit.entity.AuditLogEntity;
 import ru.tmobile.backend.audit.entity.AuditLogEntity.ActionType;

@@ -6,13 +6,11 @@ import java.util.Map;
 
 import org.springframework.stereotype.Service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-
 import lombok.RequiredArgsConstructor;
 import ru.tmobile.backend.audit.entity.AuditLogEntity;
 import ru.tmobile.backend.audit.entity.AuditLogEntity.ActionType;
 import ru.tmobile.backend.audit.repository.AuditLogRepository;
+import tools.jackson.databind.ObjectMapper;
 
 @Service
 @RequiredArgsConstructor
@@ -43,10 +41,6 @@ public class GroupAuditService {
         if (details == null || details.isEmpty()) {
             return "{}";
         }
-        try {
-            return objectMapper.writeValueAsString(details);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("Failed to serialize audit details", e);
-        }
+        return objectMapper.writeValueAsString(details);
     }
 }

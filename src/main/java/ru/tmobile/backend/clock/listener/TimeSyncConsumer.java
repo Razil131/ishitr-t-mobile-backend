@@ -6,14 +6,18 @@ import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Component;
 
 import ru.tmobile.backend.clock.service.VirtualClockService;
+import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
 
 @Component
 public class TimeSyncConsumer {
 
     private final VirtualClockService virtualClock;
+    private final BillingPeriodService billingPeriodService;
 
-    public TimeSyncConsumer(VirtualClockService virtualClock) {
+    public TimeSyncConsumer(VirtualClockService virtualClock,
+                            BillingPeriodService billingPeriodService) {
         this.virtualClock = virtualClock;
+        this.billingPeriodService = billingPeriodService;
     }
 
     @KafkaListener(
@@ -32,6 +36,11 @@ public class TimeSyncConsumer {
             event.multiplier(),
             event.is_paused()
         );
+        try {
+            billingPeriodService.onTimeChange();
+        } catch (Exception e) {
+            System.err.println("[TimeSync] Period rollover failed: " + e.getMessage());
+        }
     }
 
     private long parseToEpochMillis(String dateTimeStr) {

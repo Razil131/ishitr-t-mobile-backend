@@ -1,6 +1,8 @@
 package ru.tmobile.backend.clock.listener;
 
-import static org.mockito.Mockito.*;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.longThat;
+import static org.mockito.Mockito.verify;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -9,15 +11,17 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import ru.tmobile.backend.clock.service.VirtualClockService;
+import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
 
 @ExtendWith(MockitoExtension.class)
 class TimeSyncConsumerTest {
     @Mock VirtualClockService clock;
+    @Mock BillingPeriodService billingService;
     TimeSyncConsumer consumer;
     // 2026-01-01T00:00:00Z in epoch millis
     static final long EPOCH_2026_01_01 = 1767225600000L;
 
-    @BeforeEach void up() { consumer = new TimeSyncConsumer(clock); }
+    @BeforeEach void up() { consumer = new TimeSyncConsumer(clock, billingService); }
 
     @Test void forwardsValidEventToClock() {
         TimeSyncConsumer.TimeChangeEvent e = new TimeSyncConsumer.TimeChangeEvent(

@@ -15,4 +15,25 @@ public interface GroupSubscriptionRepository extends JpaRepository<GroupSubscrip
     @Query("SELECT gs FROM GroupSubscriptionEntity gs WHERE gs.groupId = :groupId AND gs.periodStart <= :now AND gs.periodEnd >= :now")
     Optional<GroupSubscriptionEntity> findActiveByGroupId(@Param("groupId") Long groupId, @Param("now") OffsetDateTime now);
     List<GroupSubscriptionEntity> findByGroupIdOrderByPeriodStartDesc(Long groupId);
+    Optional<GroupSubscriptionEntity> findByGroupIdAndPeriodStart(Long groupId, OffsetDateTime periodStart);
+
+    @Query("""
+        SELECT gs FROM GroupSubscriptionEntity gs
+        WHERE gs.groupId = :groupId
+            AND gs.periodEnd = (
+                SELECT MAX(sub.periodEnd) FROM GroupSubscriptionEntity sub
+                WHERE sub.groupId = :groupId
+            )    
+    """)
+    Optional<GroupSubscriptionEntity> findLatestByGroupId(@Param("groupId") Long groupId);
+
+    @Query("""
+    SELECT gs FROM GroupSubscriptionEntity gs
+    WHERE gs.periodEnd <= :now
+      AND gs.periodEnd = (
+          SELECT MAX(sub.periodEnd) FROM GroupSubscriptionEntity sub
+          WHERE sub.groupId = gs.groupId
+      )
+    """)
+    List<GroupSubscriptionEntity> findLatestWithExpiredPeriod(@Param("now") OffsetDateTime now);
 }

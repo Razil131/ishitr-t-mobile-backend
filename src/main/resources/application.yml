@@ -1,6 +1,9 @@
 server:
   port: 8080
 
+app:
+  timezone: ${APP_TIMEZONE:Europe/Moscow}
+
 spring:
   application:
     name: backend

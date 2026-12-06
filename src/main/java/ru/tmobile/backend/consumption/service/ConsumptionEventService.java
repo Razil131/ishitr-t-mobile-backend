@@ -15,6 +15,7 @@ import ru.tmobile.backend.consumption.entity.UserUsageEntity;
 import ru.tmobile.backend.consumption.entity.enums.ResourceType;
 import ru.tmobile.backend.consumption.repository.ConsumptionEventRepository;
 import ru.tmobile.backend.consumption.repository.UserUsageRepository;
+import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
 import ru.tmobile.backend.groups.entity.GroupPackageBalanceEntity;
 import ru.tmobile.backend.groups.entity.GroupSubscriptionEntity;
 import ru.tmobile.backend.groups.entity.UserLimitEntity;
@@ -33,8 +34,6 @@ public class ConsumptionEventService {
     private final GroupPackageBalanceRepository groupPackageBalanceRepository;
     private final GroupSubscriptionRepository groupSubscriptionRepository;
     private final VirtualClockService virtualClockService;
-
-    private static final java.time.YearMonth BASE_PERIOD = java.time.YearMonth.of(2026,1);
 
     @Transactional
     public void saveConsumptionEvent(
@@ -55,8 +54,9 @@ public class ConsumptionEventService {
             return;
         }
 
+        ZoneId zone = virtualClockService.getZone();
         OffsetDateTime now = virtualClockService.instant()
-            .atZone(ZoneId.systemDefault())
+            .atZone(zone)
             .toOffsetDateTime();
 
         if (eventTimestamp == null) {
@@ -64,10 +64,7 @@ public class ConsumptionEventService {
             eventTimestamp = now;
         }
 
-        Long periodNumber = java.time.temporal.ChronoUnit.MONTHS.between(
-            BASE_PERIOD,
-            java.time.YearMonth.from(now)
-        ) + 1;
+        Long periodNumber = BillingPeriodService.periodId(now, zone);
 
         ResourceType limitResType = ResourceType.valueOf(resourceType);
 

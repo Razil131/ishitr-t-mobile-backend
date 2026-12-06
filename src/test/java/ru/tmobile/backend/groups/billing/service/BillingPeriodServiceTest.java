@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
 
@@ -58,6 +59,7 @@ class BillingPeriodServiceTest {
     void setUp() {
         lenient().when(virtualClock.instant())
             .thenReturn(OffsetDateTime.parse("2026-12-01T12:00:00Z").toInstant());
+        lenient().when(virtualClock.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
 
         group = new FamilyGroupEntity();
         group.setId(1L);
@@ -76,14 +78,16 @@ class BillingPeriodServiceTest {
         novSub.setPeriodEnd(OffsetDateTime.parse("2026-11-30T23:59:59Z"));
     }
 
+    private static final ZoneId MSK = ZoneId.of("Europe/Moscow");
+
     @Test
     void periodId_computesFromBasePeriod() {
         assertEquals(1, BillingPeriodService.periodId(
-            OffsetDateTime.parse("2026-01-01T00:00:00Z")));
+            OffsetDateTime.parse("2026-01-01T00:00:00Z"), MSK));
         assertEquals(11, BillingPeriodService.periodId(
-            OffsetDateTime.parse("2026-11-15T00:00:00Z")));
+            OffsetDateTime.parse("2026-11-15T00:00:00Z"), MSK));
         assertEquals(15, BillingPeriodService.periodId(
-            OffsetDateTime.parse("2027-03-01T00:00:00Z")));
+            OffsetDateTime.parse("2027-03-01T00:00:00Z"), MSK));
     }
 
     @Test
@@ -257,9 +261,14 @@ class BillingPeriodServiceTest {
     }
 
     @Test
-    void periodId_isTimezoneIndependent() {
-        OffsetDateTime utc = OffsetDateTime.parse("2026-11-01T00:00:00Z");
-        OffsetDateTime msk = OffsetDateTime.parse("2026-11-01T03:00:00+03:00"); // same instant
-        assertEquals(BillingPeriodService.periodId(utc), BillingPeriodService.periodId(msk));
+    void periodId_usesBusinessZoneForMonthBoundary() {
+        OffsetDateTime instant = OffsetDateTime.parse("2026-10-31T21:00:00Z");
+        assertEquals(11, BillingPeriodService.periodId(instant, MSK));
+        assertEquals(10, BillingPeriodService.periodId(instant, ZoneId.of("UTC")));
+
+        OffsetDateTime msk = OffsetDateTime.parse("2026-11-01T03:00:00+03:00");
+        assertEquals(
+            BillingPeriodService.periodId(instant, MSK),
+            BillingPeriodService.periodId(msk, MSK));
     }
 }

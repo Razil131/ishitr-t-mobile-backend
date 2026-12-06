@@ -62,8 +62,9 @@ public class GroupPeriodService {
             }
         }
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
-        long currentPeriodId = periodId(now);
+        ZoneId zone = virtualClock.getZone();
+        OffsetDateTime now = virtualClock.instant().atZone(zone).toOffsetDateTime();
+        long currentPeriodId = periodId(now, zone);
 
         List<ServicePackageEntity> packages = packageRepository.findAll();
         Map<Long, ServicePackageEntity> packageById = packages.stream()
@@ -73,7 +74,7 @@ public class GroupPeriodService {
             .stream()
             .map(sub -> {
                 ServicePackageEntity pkg = packageById.get(sub.getPackageId());
-                long periodId = periodId(sub.getPeriodStart());
+                long periodId = periodId(sub.getPeriodStart(), zone);
                 boolean isCurrent = periodId == currentPeriodId;
                 return new PeriodInfo(
                     periodId,
@@ -92,7 +93,7 @@ public class GroupPeriodService {
         return new PeriodListResponse(groupId, periods);
     }
 
-    private static long periodId(OffsetDateTime dateTime) {
-        return ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(dateTime)) + 1;
+    private static long periodId(OffsetDateTime dateTime, ZoneId zone) {
+        return ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(dateTime.atZoneSameInstant(zone))) + 1;
     }
 }

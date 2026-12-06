@@ -1,11 +1,9 @@
 package ru.tmobile.backend.groups.analytics.service;
 
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,7 +43,6 @@ import ru.tmobile.backend.users.repository.UserRepository;
 @RequiredArgsConstructor 
 public class GroupStatisticsService {
     private static final YearMonth BASE_PERIOD = YearMonth.of(2026, 1);
-    private static final ZoneOffset UTC = ZoneOffset.UTC;
 
     private final FamilyGroupRepository familyGroupRepository;
     private final GroupMemberRepository memberRepository;
@@ -82,18 +79,19 @@ public class GroupStatisticsService {
             }
         }
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
-        long currentPeriodId = periodId(now);
+        ZoneId zone = virtualClock.getZone();
+        OffsetDateTime now = virtualClock.instant().atZone(zone).toOffsetDateTime();
+        long currentPeriodId = periodId(now, zone);
         long targetPeriodId = periodId == null ? currentPeriodId : periodId;
 
-        if (targetPeriodId > currentPeriodId || !periodExists(groupId, targetPeriodId, currentPeriodId)) {
+        if (targetPeriodId > currentPeriodId || !periodExists(groupId, targetPeriodId, currentPeriodId, zone)) {
             throw new BusinessRuleViolationException("PERIOD_NOT_FOUND", "Period not found: " + targetPeriodId, HttpStatus.NOT_FOUND);
         }
 
         boolean isArchived = targetPeriodId < currentPeriodId;
         YearMonth month = BASE_PERIOD.plusMonths(targetPeriodId - 1);
-        OffsetDateTime periodStart = OffsetDateTime.of(month.atDay(1), LocalTime.MIDNIGHT, UTC);
-        OffsetDateTime periodEnd = OffsetDateTime.of(month.atEndOfMonth(), LocalTime.of(23,59,59), UTC);
+        OffsetDateTime periodStart = month.atDay(1).atStartOfDay(zone).toOffsetDateTime();
+        OffsetDateTime periodEnd = month.atEndOfMonth().atTime(23,59,59).atZone(zone).toOffsetDateTime();
 
         List<GroupMemberEntity> allActive = memberRepository.findByGroupIdAndStatus(groupId, MemberStatus.ACTIVE);
         boolean showAll = isAdmin || group.getOwnerId().equals(callerId);
@@ -131,16 +129,16 @@ public class GroupStatisticsService {
         }
     }
 
-    private static long periodId(OffsetDateTime dateTime) {
-        return ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(dateTime)) + 1;
+    private static long periodId(OffsetDateTime dateTime, ZoneId zone) {
+        return ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(dateTime.atZoneSameInstant(zone))) + 1;
     }
 
-    private boolean periodExists(Long groupId, long targetPeriodId, long currentPeriodId) {
+    private boolean periodExists(Long groupId, long targetPeriodId, long currentPeriodId, ZoneId zone) {
         if (targetPeriodId == currentPeriodId) {
             return true;
         }
         boolean subscribed = subscriptionRepository.findByGroupIdOrderByPeriodStartDesc(groupId).stream()
-            .anyMatch(s -> periodId(s.getPeriodStart()) == targetPeriodId);
+            .anyMatch(s -> periodId(s.getPeriodStart(), zone) == targetPeriodId);
         return subscribed || archivedRepository.findByGroupIdAndPeriodId(groupId, targetPeriodId).isPresent();
     }
 

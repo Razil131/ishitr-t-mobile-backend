@@ -5,11 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -52,6 +54,7 @@ class GroupPeriodServiceTest {
     @BeforeEach
     void setUp() {
         svc = new GroupPeriodService(subscriptionRepo, packageRepo, memberRepo, clock, groupRepo);
+        lenient().when(clock.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
     }
 

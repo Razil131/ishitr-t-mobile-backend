@@ -31,7 +31,6 @@ import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 @RequiredArgsConstructor 
 public class BillingPeriodService {
     private static final YearMonth BASE_PERIOD = YearMonth.of(2026, 1);
-    private static final ZoneId ZONE = ZoneId.of("UTC");
 
     private final GroupSubscriptionRepository subscriptionRepository;
     private final ArchivedPeriodUsageStatRepository archiveRepository;
@@ -64,10 +63,11 @@ public class BillingPeriodService {
 
         OffsetDateTime cursorEnd = currentSub.getPeriodEnd();
         GroupSubscriptionEntity cursorSub = currentSub;
+        ZoneId zone = virtualClock.getZone();
 
         while (!cursorEnd.isAfter(now)) {
-            OffsetDateTime nextStart = nextPeriodStart(cursorSub.getPeriodStart());
-            OffsetDateTime nextEnd =nextPeriodEnd(cursorSub.getPeriodStart());
+            OffsetDateTime nextStart = nextPeriodStart(cursorSub.getPeriodStart(), zone);
+            OffsetDateTime nextEnd = nextPeriodEnd(cursorSub.getPeriodStart(), zone);
 
             var existing = subscriptionRepository
                 .findByGroupIdAndPeriodStart(groupId, nextStart);
@@ -77,8 +77,8 @@ public class BillingPeriodService {
                 continue;
             }
 
-            long currentPeriodId = periodId(cursorSub.getPeriodStart());
-            long nextPeriodId = periodId(nextStart);
+            long currentPeriodId = periodId(cursorSub.getPeriodStart(), zone);
+            long nextPeriodId = periodId(nextStart, zone);
 
             archiveStats(groupId, currentPeriodId);
             createBalanceForNewPeriod(groupId, nextPeriodId, cursorSub.getPackageId());
@@ -95,29 +95,29 @@ public class BillingPeriodService {
         }
     }
 
-    public static long periodId(OffsetDateTime date) {
-        YearMonth ym = YearMonth.from(date.atZoneSameInstant(ZoneId.of("UTC")));
+    public static long periodId(OffsetDateTime date, ZoneId zone) {
+        YearMonth ym = YearMonth.from(date.atZoneSameInstant(zone));
         return ChronoUnit.MONTHS.between(BASE_PERIOD, ym) + 1;
     }
 
     private OffsetDateTime currentTime() {
         return virtualClock.instant()
-            .atZone(ZONE)
+            .atZone(virtualClock.getZone())
             .toOffsetDateTime();
     }
 
-    private OffsetDateTime nextPeriodStart(OffsetDateTime periodStart) {
-        YearMonth current = YearMonth.from(periodStart);
+    private OffsetDateTime nextPeriodStart(OffsetDateTime periodStart, ZoneId zone) {
+        YearMonth current = YearMonth.from(periodStart.atZoneSameInstant(zone));
         return current.plusMonths(1).atDay(1)
-            .atStartOfDay(ZONE)
+            .atStartOfDay(zone)
             .toOffsetDateTime();
     }
 
-    private OffsetDateTime nextPeriodEnd(OffsetDateTime periodStart) {
-        YearMonth current = YearMonth.from(periodStart);
+    private OffsetDateTime nextPeriodEnd(OffsetDateTime periodStart, ZoneId zone) {
+        YearMonth current = YearMonth.from(periodStart.atZoneSameInstant(zone));
         return current.plusMonths(1).atEndOfMonth()
             .atTime(23, 59, 59)
-            .atZone(ZONE)
+            .atZone(zone)
             .toOffsetDateTime();
     }
 

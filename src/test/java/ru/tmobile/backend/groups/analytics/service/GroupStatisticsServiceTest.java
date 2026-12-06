@@ -5,12 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -56,10 +58,13 @@ class GroupStatisticsServiceTest {
 
     GroupStatisticsService svc;
 
+    private static final ZoneId MSK = ZoneId.of("Europe/Moscow");
+
     @BeforeEach
     void setUp() {
         svc = new GroupStatisticsService(
             groupRepo, memberRepo, userRepo, subscriptionRepo, dailyRepo, archiveRepo, clock);
+        lenient().when(clock.getZone()).thenReturn(MSK);
         AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
     }
 
@@ -147,10 +152,10 @@ class GroupStatisticsServiceTest {
         assertEquals(11L, result.periodId());
         assertFalse(result.isArchived());
         assertEquals(
-            OffsetDateTime.of(2026, 11, 1, 0, 0, 0, 0, ZoneOffset.UTC),
+            OffsetDateTime.of(2026, 11, 1, 0, 0, 0, 0, ZoneOffset.ofHours(3)),
             result.periodStart());
         assertEquals(
-            OffsetDateTime.of(2026, 11, 30, 23, 59, 59, 0, ZoneOffset.UTC),
+            OffsetDateTime.of(2026, 11, 30, 23, 59, 59, 0, ZoneOffset.ofHours(3)),
             result.periodEnd());
         assertEquals(2, result.members().size());
         assertEquals(1L, result.members().get(0).userId());

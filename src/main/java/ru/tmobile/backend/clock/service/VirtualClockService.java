@@ -4,11 +4,15 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 
 @Service
 public class VirtualClockService extends Clock {
+    @Value("${app.timezone:Europe/Moscow}")
+    private ZoneId zoneId = ZoneId.of("Europe/Moscow");
+
     private long realStartTime = System.currentTimeMillis();
     private long virtualStartTime = System.currentTimeMillis();
     private int multiplier = 1;
@@ -37,7 +41,7 @@ public class VirtualClockService extends Clock {
 
     @Override
     public ZoneId getZone(){
-        return ZoneId.systemDefault();
+        return zoneId;
     }
 
     @Override

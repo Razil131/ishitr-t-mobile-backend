@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -58,6 +59,7 @@ class GroupDetailsServiceTest {
         groupSubscriptionRepository = mock(GroupSubscriptionRepository.class);
         servicePackageRepository = mock(ServicePackageRepository.class);
         virtualClockService = mock(VirtualClockService.class);
+        when(virtualClockService.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         service = new GroupDetailsService(
             memberRepository, userRepository, userLimitRepository, userUsageRepository,
             groupSubscriptionRepository, servicePackageRepository, virtualClockService);

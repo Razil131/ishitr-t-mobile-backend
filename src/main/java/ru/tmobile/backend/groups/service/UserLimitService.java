@@ -1,9 +1,7 @@
 package ru.tmobile.backend.groups.service;
 
 import java.time.OffsetDateTime;
-import java.time.YearMonth;
 import java.time.ZoneId;
-import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +18,7 @@ import ru.tmobile.backend.consumption.entity.UserUsageEntity;
 import ru.tmobile.backend.consumption.entity.enums.ResourceType;
 import ru.tmobile.backend.consumption.repository.UserUsageRepository;
 import ru.tmobile.backend.exception.BusinessRuleViolationException;
+import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
 import ru.tmobile.backend.groups.dto.BatchUpdateLimitsRequest;
 import ru.tmobile.backend.groups.dto.BatchUpdateLimitsResponse;
 import ru.tmobile.backend.groups.dto.LimitUpdateItem;
@@ -49,8 +48,6 @@ public class UserLimitService {
     private final VirtualClockService virtualClock;
     private final GroupAuditService auditService;
 
-    private static final YearMonth BASE_PERIOD = YearMonth.of(2026, 1);
-
     @Transactional
     public UserLimitResponse setMemberLimit(Long groupId, Long userId,
                             String resourceType, Double limitValue, Long callerId) {
@@ -72,7 +69,8 @@ public class UserLimitService {
             .findByGroupIdAndUserIdAndStatus(groupId, userId, MemberStatus.ACTIVE)
             .orElseThrow(() -> new BusinessRuleViolationException("MEMBER_NOT_ACTIVE", "Target member is not active", HttpStatus.CONFLICT));
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        ZoneId zone = virtualClock.getZone();
+        OffsetDateTime now = virtualClock.instant().atZone(zone).toOffsetDateTime();
         double totalValue = groupSubscriptionRepository.findActiveByGroupId(groupId, now)
             .flatMap(sub -> servicePackageRepository.findById(sub.getPackageId()))
             .map(pkg -> type == ResourceType.TRAFFIC ? pkg.getTotalTraffic() : pkg.getTotalMinutes().doubleValue())
@@ -84,7 +82,7 @@ public class UserLimitService {
             throw new BusinessRuleViolationException("INVALID_LIMIT_VALUE", "limit_value must be in [5%, 100%] of package total", HttpStatus.BAD_REQUEST);
         }
 
-        long periodId = ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(now)) + 1;
+        long periodId = BillingPeriodService.periodId(now, zone);
         double used = userUsageRepository
             .findByUserIdAndGroupIdAndPeriodIdAndResourceType(userId, groupId, periodId, type)
             .map(UserUsageEntity::getUsedValue)
@@ -154,8 +152,9 @@ public class UserLimitService {
                 "EMPTY_UPDATES", "updates must not be empty", HttpStatus.BAD_REQUEST);
         }
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
-        long periodId = ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(now)) + 1;
+        ZoneId zone = virtualClock.getZone();
+        OffsetDateTime now = virtualClock.instant().atZone(zone).toOffsetDateTime();
+        long periodId = BillingPeriodService.periodId(now, zone);
 
         PackageTotals totals = groupSubscriptionRepository.findActiveByGroupId(groupId, now)
             .flatMap(sub -> servicePackageRepository.findById(sub.getPackageId()))

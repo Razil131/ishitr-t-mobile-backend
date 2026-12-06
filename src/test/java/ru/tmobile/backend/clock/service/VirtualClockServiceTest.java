@@ -62,8 +62,8 @@ class VirtualClockServiceTest {
 	}
 
 	@Test
-	void getZoneReturnsSystemDefaultZone() {
-		assertEquals(ZoneId.systemDefault(), new VirtualClockService().getZone());
+	void getZoneReturnsConfiguredZone() {
+		assertEquals(ZoneId.of("Europe/Moscow"), new VirtualClockService().getZone());
 	}
 
 	@Test

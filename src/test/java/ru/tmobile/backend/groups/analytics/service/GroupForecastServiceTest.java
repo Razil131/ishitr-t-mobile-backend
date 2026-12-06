@@ -5,12 +5,14 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
@@ -57,9 +59,12 @@ class GroupForecastServiceTest {
 
     GroupForecastService svc;
 
+    private static final ZoneId MSK = ZoneId.of("Europe/Moscow");
+
     @BeforeEach
     void setUp() {
         svc = new GroupForecastService(memberRepo, groupRepo, userRepo, dailyRepo, balanceRepo, limitRepo, clock);
+        lenient().when(clock.getZone()).thenReturn(MSK);
         AuthContext.set(new AuthContext.UserContext(9L, "SUBSCRIBER"));
     }
 
@@ -166,7 +171,7 @@ class GroupForecastServiceTest {
         // groupTotal = 4.5, days = 3, avg = 1.5 -> 18.5 / 1.5 ≈ 12.33 -> round = 12 -> 2026-11-27
         assertEquals(LocalDate.of(2026, 11, 27), result.predictedExhaustionDate());
         assertEquals(
-            OffsetDateTime.of(2026, 11, 30, 23, 59, 59, 0, ZoneOffset.UTC),
+            OffsetDateTime.of(2026, 11, 30, 23, 59, 59, 0, ZoneOffset.ofHours(3)),
             result.periodEnd());
 
         assertEquals(2, result.members().size());

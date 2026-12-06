@@ -1,11 +1,9 @@
 package ru.tmobile.backend.groups.analytics.service;
 
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,7 +43,6 @@ import ru.tmobile.backend.users.repository.UserRepository;
 @RequiredArgsConstructor 
 public class GroupForecastService {
     private static final YearMonth BASE_PERIOD = YearMonth.of(2026, 1);
-    private static final ZoneOffset UTC = ZoneOffset.UTC;
     private static final int RELIABILITY_THRESHOLD_DAYS = 3;
 
     private final GroupMemberRepository memberRepository;
@@ -79,12 +76,13 @@ public class GroupForecastService {
             }
         }
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
-        long currentPeriodId = periodId(now);
+        ZoneId zone = virtualClock.getZone();
+        OffsetDateTime now = virtualClock.instant().atZone(zone).toOffsetDateTime();
+        long currentPeriodId = periodId(now, zone);
         YearMonth month = BASE_PERIOD.plusMonths(currentPeriodId - 1);
         LocalDate periodStart = month.atDay(1);
         LocalDate periodEnd = month.atEndOfMonth();
-        OffsetDateTime periodEndDateTime = OffsetDateTime.of(periodEnd, LocalTime.of(23, 59, 59), UTC);
+        OffsetDateTime periodEndDateTime = periodEnd.atTime(23, 59, 59).atZone(zone).toOffsetDateTime();
 
         List<GroupMemberEntity> allActive = memberRepository.findByGroupIdAndStatus(groupId, MemberStatus.ACTIVE);
         boolean showAll = isAdmin || group.getOwnerId().equals(callerId);
@@ -191,8 +189,8 @@ public class GroupForecastService {
         return value == null ? 0d : value.doubleValue();
     }
 
-    private static long periodId(OffsetDateTime dateTime) {
-        return ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(dateTime)) + 1;
+    private static long periodId(OffsetDateTime dateTime, ZoneId zone) {
+        return ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(dateTime.atZoneSameInstant(zone))) + 1;
     }
 
 

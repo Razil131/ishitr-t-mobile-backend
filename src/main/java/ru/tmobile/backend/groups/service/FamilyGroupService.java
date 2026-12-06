@@ -1,7 +1,6 @@
 package ru.tmobile.backend.groups.service;
 
 import java.time.OffsetDateTime;
-import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +17,7 @@ import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.exception.AuthenticationException;
 import ru.tmobile.backend.exception.AuthorizationException;
 import ru.tmobile.backend.exception.BusinessRuleViolationException;
+import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
 import ru.tmobile.backend.groups.dto.TransferPendingInfo;
 import ru.tmobile.backend.groups.dto.TransferPendingResponse;
 import ru.tmobile.backend.groups.entity.FamilyGroupEntity;
@@ -42,12 +42,10 @@ public class FamilyGroupService {
     private final FamilyGroupRepository familyGroupRepository;
     private final GroupMemberRepository groupMemberRepository;
 
-    private static final java.time.YearMonth BASE_PERIOD = java.time.YearMonth.of(2026,1);
-
     @Transactional
     public FamilyGroupEntity createGroup(Long ownerId, List<Long> memberIds){
         validateCreateGroupRequest(ownerId,memberIds);
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime now = virtualClock.instant().atZone(virtualClock.getZone()).toOffsetDateTime();
         FamilyGroupEntity newGroup = new FamilyGroupEntity();
         newGroup.setCreatedAt(now);
         newGroup.setOwnerId(ownerId);
@@ -152,7 +150,7 @@ public class FamilyGroupService {
             .orElseThrow(() -> new BusinessRuleViolationException("GROUP_NOT_FOUND", "Group not found: " + groupId, HttpStatus.NOT_FOUND));
         validateOwnerAccess(group, callerId);
         validateAddMemberRequest(group,userId);
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime now = virtualClock.instant().atZone(virtualClock.getZone()).toOffsetDateTime();
         Long ownerId = group.getOwnerId();
         GroupMemberEntity groupMember = createMember(groupId, userId, MemberRole.MEMBER, now);
         groupMemberRepository.save(groupMember);
@@ -216,7 +214,7 @@ public class FamilyGroupService {
         userLimitService.invalidateMemberLimits(groupId, targetUserId);
         cancelPendingTransferIfTarget(group, targetUserId);
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime now = virtualClock.instant().atZone(virtualClock.getZone()).toOffsetDateTime();
         var audit = auditService.log(groupId, callerId, targetUserId, ActionType.MEMBER_EXCLUDED, now,
             Map.of("previous_role", target.getRole().name()));
         auditService.save(audit);
@@ -247,7 +245,7 @@ public class FamilyGroupService {
         userLimitService.invalidateMemberLimits(groupId, callerId);
         cancelPendingTransferIfTarget(group, callerId);
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime now = virtualClock.instant().atZone(virtualClock.getZone()).toOffsetDateTime();
         var audit = auditService.log(groupId, callerId, callerId, ActionType.MEMBER_LEFT, now,
             Map.of("reason", "voluntary"));
         auditService.save(audit);
@@ -282,7 +280,7 @@ public class FamilyGroupService {
                 "MEMBER_NOT_ACTIVE", "Target member is not active", HttpStatus.CONFLICT));
 
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime now = virtualClock.instant().atZone(virtualClock.getZone()).toOffsetDateTime();
         TransferPendingInfo pending = new TransferPendingInfo(group.getOwnerId(), newOwnerId, now);
         group.setPendingTransfer(pending);
         familyGroupRepository.save(group);
@@ -321,7 +319,7 @@ public class FamilyGroupService {
         groupMemberRepository.saveAll(List.of(oldOwner, newOwner));
         familyGroupRepository.save(group);
 
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime now = virtualClock.instant().atZone(virtualClock.getZone()).toOffsetDateTime();
         var audit = auditService.log(groupId, oldOwnerId, newOwnerId, ActionType.OWNERSHIP_TRANSFERRED, now,
             Map.of("previous_owner_id", oldOwnerId, "new_owner_id", newOwnerId));
         auditService.save(audit);
@@ -334,7 +332,7 @@ public class FamilyGroupService {
         FamilyGroupEntity group = familyGroupRepository.findByIdAndStatus(groupId, GroupStatus.ACTIVE)
             .orElseThrow(() -> new BusinessRuleViolationException("GROUP_NOT_FOUND", "Group not found: " + groupId, HttpStatus.NOT_FOUND));
         validateOwnerAccess(group, callerId);
-        OffsetDateTime now = virtualClock.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
+        OffsetDateTime now = virtualClock.instant().atZone(virtualClock.getZone()).toOffsetDateTime();
         Long ownerId = group.getOwnerId();
 
         List<GroupMemberEntity> members = groupMemberRepository.findByGroupIdAndStatus(groupId, MemberStatus.ACTIVE);
@@ -344,7 +342,7 @@ public class FamilyGroupService {
         }
         groupMemberRepository.saveAll(members);
 
-        Long periodNumber = java.time.temporal.ChronoUnit.MONTHS.between(BASE_PERIOD, java.time.YearMonth.from(now)) +1;
+        Long periodNumber = BillingPeriodService.periodId(now, virtualClock.getZone());
 
         groupPackageBalanceRepository.findByGroupIdAndPeriodIdForUpdate(groupId, periodNumber)
             .ifPresent(balance->{balance.setRemainingMinutes(0L);

@@ -1,9 +1,7 @@
 package ru.tmobile.backend.groups.service;
 
 import java.time.OffsetDateTime;
-import java.time.YearMonth;
 import java.time.ZoneId;
-import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -17,6 +15,7 @@ import ru.tmobile.backend.consumption.entity.UserUsageEntity;
 import ru.tmobile.backend.consumption.entity.enums.ResourceType;
 import ru.tmobile.backend.consumption.repository.UserUsageRepository;
 import ru.tmobile.backend.exception.BusinessRuleViolationException;
+import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
 import ru.tmobile.backend.groups.dto.GroupDetailResponse;
 import ru.tmobile.backend.groups.dto.GroupLimitsResponse;
 import ru.tmobile.backend.groups.dto.GroupMemberDetail;
@@ -45,11 +44,10 @@ public class GroupDetailsService {
     private final ServicePackageRepository servicePackageRepository;
     private final VirtualClockService virtualClockService;
 
-    private static final YearMonth BASE_PERIOD = YearMonth.of(2026, 1);
-
     public GroupLimitsResponse toLimitResponse(FamilyGroupEntity group, Long callerId) {
-        OffsetDateTime now = virtualClockService.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
-        long period = ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(now)) +1;
+        ZoneId zone = virtualClockService.getZone();
+        OffsetDateTime now = virtualClockService.instant().atZone(zone).toOffsetDateTime();
+        long period = BillingPeriodService.periodId(now, zone);
 
         boolean isOwner = group.getOwnerId().equals(callerId);
         List<GroupMemberEntity> members = memberRepository.findByGroupIdAndStatus(group.getId(), MemberStatus.ACTIVE)
@@ -97,8 +95,9 @@ public class GroupDetailsService {
     }
 
     public GroupDetailResponse toDetailResponse(FamilyGroupEntity group) {
-        OffsetDateTime now = virtualClockService.instant().atZone(ZoneId.systemDefault()).toOffsetDateTime();
-        long periodId = ChronoUnit.MONTHS.between(BASE_PERIOD, YearMonth.from(now)) + 1;
+        ZoneId zone = virtualClockService.getZone();
+        OffsetDateTime now = virtualClockService.instant().atZone(zone).toOffsetDateTime();
+        long periodId = BillingPeriodService.periodId(now, zone);
 
         List<GroupMemberEntity> activeMembers =
             memberRepository.findByGroupIdAndStatus(group.getId(), GroupMemberEntity.MemberStatus.ACTIVE);

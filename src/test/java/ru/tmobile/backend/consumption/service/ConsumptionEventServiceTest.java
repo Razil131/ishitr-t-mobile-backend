@@ -32,6 +32,8 @@ import ru.tmobile.backend.consumption.entity.UserUsageEntity;
 import ru.tmobile.backend.consumption.entity.enums.ResourceType;
 import ru.tmobile.backend.consumption.repository.ConsumptionEventRepository;
 import ru.tmobile.backend.consumption.repository.UserUsageRepository;
+import ru.tmobile.backend.groups.analytics.entity.DailyUsageStatEntity;
+import ru.tmobile.backend.groups.entity.GroupMemberEntity;
 import ru.tmobile.backend.groups.entity.GroupPackageBalanceEntity;
 import ru.tmobile.backend.groups.entity.GroupSubscriptionEntity;
 import ru.tmobile.backend.groups.entity.UserLimitEntity;
@@ -46,12 +48,15 @@ class ConsumptionEventServiceTest {
     @Mock UserLimitRepository limitRepo;
     @Mock GroupPackageBalanceRepository balanceRepo;
     @Mock GroupSubscriptionRepository subscriptionRepo;
+    @Mock ru.tmobile.backend.groups.repository.GroupMemberRepository memberRepo;
+    @Mock ru.tmobile.backend.groups.analytics.repository.DailyUsageStatRepository dailyStatRepo;
     @Mock VirtualClockService clock;
     ConsumptionEventService svc;
     OffsetDateTime now;
 
     @BeforeEach void up() {
-        svc = new ConsumptionEventService(usageRepo, eventRepo, limitRepo, balanceRepo, subscriptionRepo, clock);
+        svc = new ConsumptionEventService(usageRepo, eventRepo, limitRepo, balanceRepo, subscriptionRepo,
+            memberRepo, dailyStatRepo, clock);
         lenient().when(clock.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         now = OffsetDateTime.of(2026, 1, 15, 12, 0, 0, 0, ZoneOffset.UTC);
     }
@@ -77,6 +82,90 @@ class ConsumptionEventServiceTest {
         s.setPeriodStart(now.minusDays(1));
         s.setPeriodEnd(now.plusDays(30));
         return s;
+    }
+
+    GroupMemberEntity member(long uid, long gid) {
+        GroupMemberEntity m = new GroupMemberEntity();
+        m.setUserId(uid); m.setGroupId(gid);
+        m.setRole(GroupMemberEntity.MemberRole.MEMBER);
+        m.setStatus(GroupMemberEntity.MemberStatus.ACTIVE);
+        return m;
+    }
+
+    @Test void resolvesGroupFromActiveMembershipWhenGroupIdMissing() {
+        setupCommonStubs();
+        when(memberRepo.findAllByUserIdAndStatus(1L, GroupMemberEntity.MemberStatus.ACTIVE))
+            .thenReturn(List.of(member(1L, 5L)));
+        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.empty());
+        when(dailyStatRepo.findByUserIdAndGroupIdAndResourceTypeAndDate(1L, 5L, ResourceType.TRAFFIC, now.toLocalDate()))
+            .thenReturn(Optional.empty());
+
+        svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 10.0, now, null);
+
+        ArgumentCaptor<DailyUsageStatEntity> dc = ArgumentCaptor.forClass(DailyUsageStatEntity.class);
+        verify(dailyStatRepo).save(dc.capture());
+        assertEquals(5L, dc.getValue().getGroupId());
+        assertEquals(1L, dc.getValue().getPeriodId());
+        assertEquals(now.toLocalDate(), dc.getValue().getDate());
+        assertEquals(10.0, dc.getValue().getAmount());
+
+        ArgumentCaptor<ConsumptionEventEntity> ec = ArgumentCaptor.forClass(ConsumptionEventEntity.class);
+        verify(eventRepo).save(ec.capture());
+        assertEquals(5L, ec.getValue().getGroupId());
+    }
+
+    @Test void accumulatesAmountIntoExistingDailyStat() {
+        setupCommonStubs();
+        when(memberRepo.findAllByUserIdAndStatus(1L, GroupMemberEntity.MemberStatus.ACTIVE))
+            .thenReturn(List.of(member(1L, 5L)));
+        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.empty());
+        DailyUsageStatEntity existing = new DailyUsageStatEntity();
+        existing.setUserId(1L); existing.setGroupId(5L); existing.setPeriodId(1L);
+        existing.setResourceType(ResourceType.TRAFFIC); existing.setDate(now.toLocalDate());
+        existing.setAmount(7.5);
+        when(dailyStatRepo.findByUserIdAndGroupIdAndResourceTypeAndDate(1L, 5L, ResourceType.TRAFFIC, now.toLocalDate()))
+            .thenReturn(Optional.of(existing));
+
+        svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 2.5, now, null);
+
+        ArgumentCaptor<DailyUsageStatEntity> dc = ArgumentCaptor.forClass(DailyUsageStatEntity.class);
+        verify(dailyStatRepo).save(dc.capture());
+        assertEquals(10.0, dc.getValue().getAmount());
+    }
+
+    @Test void skipsDailyStatWhenUserHasNoActiveGroup() {
+        setupCommonStubs();
+        when(memberRepo.findAllByUserIdAndStatus(1L, GroupMemberEntity.MemberStatus.ACTIVE))
+            .thenReturn(List.of());
+
+        svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 10.0, now, null);
+
+        verify(eventRepo).save(any());
+        verify(dailyStatRepo, never()).save(any());
+    }
+
+    @Test void deductsFromGroupBalanceWhenPersonalLimitNotSet() {
+        setupCommonStubs();
+        GroupPackageBalanceEntity bal = balance(5L, 1L, 500.0, 1000L);
+        when(memberRepo.findAllByUserIdAndStatus(1L, GroupMemberEntity.MemberStatus.ACTIVE))
+            .thenReturn(List.of(member(1L, 5L)));
+        when(limitRepo.findByUserIdAndGroupIdAndResourceType(1L, 5L, ResourceType.TRAFFIC))
+            .thenReturn(Optional.empty());
+        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.of(sub(5L)));
+        when(balanceRepo.findByGroupIdAndPeriodIdForUpdate(5L, 1L)).thenReturn(Optional.of(bal));
+        when(usageRepo.findByUserIdAndGroupIdAndPeriodIdAndResourceType(1L, 5L, 1L, ResourceType.TRAFFIC))
+            .thenReturn(Optional.empty());
+        when(dailyStatRepo.findByUserIdAndGroupIdAndResourceTypeAndDate(1L, 5L, ResourceType.TRAFFIC, now.toLocalDate()))
+            .thenReturn(Optional.empty());
+
+        svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 40.0, now, null);
+
+        assertEquals(460.0, bal.getRemainingTraffic());
+        ArgumentCaptor<UserUsageEntity> uc = ArgumentCaptor.forClass(UserUsageEntity.class);
+        verify(usageRepo).save(uc.capture());
+        assertEquals(40.0, uc.getValue().getUsedValue());
+        verify(limitRepo, never()).save(any());
+        verify(limitRepo, never()).findAllByGroupIdAndResourceType(anyLong(), any());
     }
 
     @Test void ignoresDuplicateEventId() {
@@ -181,6 +270,8 @@ class ConsumptionEventServiceTest {
         assertEquals(100.0, usage.getUsedValue());
         assertEquals(490.0, bal.getRemainingTraffic());
         assertTrue(ul.getIsBlocked());
+        // Персональный лимит не должен блокировать остальных участников: баланс группы не исчерпан.
+        verify(limitRepo, never()).findAllByGroupIdAndResourceType(anyLong(), any());
     }
 
     @Test void blocksAllGroupMembersWhenGroupBalanceExhausted() {

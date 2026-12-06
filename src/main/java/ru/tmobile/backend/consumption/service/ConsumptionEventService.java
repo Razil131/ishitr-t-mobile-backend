@@ -1,5 +1,6 @@
 package ru.tmobile.backend.consumption.service;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.util.List;
@@ -15,10 +16,15 @@ import ru.tmobile.backend.consumption.entity.UserUsageEntity;
 import ru.tmobile.backend.consumption.entity.enums.ResourceType;
 import ru.tmobile.backend.consumption.repository.ConsumptionEventRepository;
 import ru.tmobile.backend.consumption.repository.UserUsageRepository;
+import ru.tmobile.backend.groups.analytics.entity.DailyUsageStatEntity;
+import ru.tmobile.backend.groups.analytics.repository.DailyUsageStatRepository;
 import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
+import ru.tmobile.backend.groups.entity.GroupMemberEntity;
+import ru.tmobile.backend.groups.entity.GroupMemberEntity.MemberStatus;
 import ru.tmobile.backend.groups.entity.GroupPackageBalanceEntity;
 import ru.tmobile.backend.groups.entity.GroupSubscriptionEntity;
 import ru.tmobile.backend.groups.entity.UserLimitEntity;
+import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupPackageBalanceRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
@@ -33,6 +39,8 @@ public class ConsumptionEventService {
     private final UserLimitRepository userLimitRepository;
     private final GroupPackageBalanceRepository groupPackageBalanceRepository;
     private final GroupSubscriptionRepository groupSubscriptionRepository;
+    private final GroupMemberRepository groupMemberRepository;
+    private final DailyUsageStatRepository dailyUsageStatRepository;
     private final VirtualClockService virtualClockService;
 
     @Transactional
@@ -68,13 +76,19 @@ public class ConsumptionEventService {
 
         ResourceType limitResType = ResourceType.valueOf(resourceType);
 
-        UserLimitEntity userLimit = userLimitRepository
-            .findByUserIdAndGroupIdAndResourceType(userId, groupId, limitResType)
+        Long resolvedGroupId = resolveGroupId(userId, groupId);
+
+        UserLimitEntity userLimit = resolvedGroupId == null ? null : userLimitRepository
+            .findByUserIdAndGroupIdAndResourceType(userId, resolvedGroupId, limitResType)
             .orElse(null);
 
-        boolean canDeduct = isValidConsumption(groupId, eventId, userId, limitResType, now, periodNumber, userLimit);
-        if (canDeduct && userLimit != null) {
-            deductResource(userId, groupId, eventId, amount, periodNumber, limitResType, userLimit);
+        boolean canDeduct = isValidConsumption(resolvedGroupId, eventId, userId, limitResType, now, periodNumber, userLimit);
+        if (canDeduct) {
+            deductResource(userId, resolvedGroupId, eventId, amount, periodNumber, limitResType, userLimit);
+        }
+
+        if (resolvedGroupId != null) {
+            accumulateDailyUsage(userId, resolvedGroupId, limitResType, amount, periodNumber, now);
         }
 
         ConsumptionEventEntity consumptionEvent = new ConsumptionEventEntity();
@@ -84,9 +98,41 @@ public class ConsumptionEventService {
         consumptionEvent.setAmount(amount);
         consumptionEvent.setEventTimestamp(eventTimestamp);
         consumptionEvent.setProcessedAt(now);
-        consumptionEvent.setGroupId(groupId);
+        consumptionEvent.setGroupId(resolvedGroupId);
         consumptionEventRepository.save(consumptionEvent);
         log.info("Saved consumption event: id={}, user={}, type={}", eventId, userId, resourceType);
+    }
+
+    private Long resolveGroupId(Long userId, Long groupId) {
+        if (groupId != null) {
+            return groupId;
+        }
+        return groupMemberRepository.findAllByUserIdAndStatus(userId, MemberStatus.ACTIVE).stream()
+            .map(GroupMemberEntity::getGroupId)
+            .findFirst()
+            .orElse(null);
+    }
+
+    private void accumulateDailyUsage(Long userId, Long groupId, ResourceType resourceType,
+            Double amount, Long periodId, OffsetDateTime now) {
+        LocalDate date = now.toLocalDate();
+        DailyUsageStatEntity stat = dailyUsageStatRepository
+            .findByUserIdAndGroupIdAndResourceTypeAndDate(userId, groupId, resourceType, date)
+            .orElse(null);
+
+        if (stat == null) {
+            stat = new DailyUsageStatEntity();
+            stat.setUserId(userId);
+            stat.setGroupId(groupId);
+            stat.setPeriodId(periodId);
+            stat.setResourceType(resourceType);
+            stat.setDate(date);
+            stat.setAmount(amount);
+        } else {
+            stat.setAmount(stat.getAmount() + amount);
+        }
+
+        dailyUsageStatRepository.save(stat);
     }
 
     private void deductResource(Long userId, Long groupId, String eventId, Double amount, Long periodNumber, ResourceType limitResType, UserLimitEntity userLimit){
@@ -111,12 +157,15 @@ public class ConsumptionEventService {
             currentRemaining = balance.getRemainingMinutes().doubleValue();
         }
 
-        double personalAvailable = Math.max(0.0, userLimit.getLimitValue() - currentUsed);
+        boolean hasPersonalLimit = userLimit != null;
+        double personalAvailable = hasPersonalLimit
+            ? Math.max(0.0, userLimit.getLimitValue() - currentUsed)
+            : amount;
         double effectiveAmount = Math.min(amount, personalAvailable);
         double deductible = Math.min(currentRemaining, effectiveAmount);
-        
+
         if (deductible <= 0) {
-            if (personalAvailable <= 0) {
+            if (hasPersonalLimit && personalAvailable <= 0) {
                 userLimit.setIsBlocked(true);
                 userLimitRepository.save(userLimit);
                 log.info("User {} blocked for {} (personal limit reached before deduction): eventId={}",
@@ -145,7 +194,7 @@ public class ConsumptionEventService {
 
         userUsageRepository.save(userUsage);
 
-        if (userUsage.getUsedValue() >= userLimit.getLimitValue()) {
+        if (hasPersonalLimit && userUsage.getUsedValue() >= userLimit.getLimitValue()) {
             userLimit.setIsBlocked(true);
             userLimitRepository.save(userLimit);
             log.info("User {} blocked for {} (personal limit reached): eventId={}",

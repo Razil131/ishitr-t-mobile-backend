@@ -97,28 +97,26 @@ class ConsumptionEventServiceTest {
         when(memberRepo.findAllByUserIdAndStatus(1L, GroupMemberEntity.MemberStatus.ACTIVE))
             .thenReturn(List.of(member(1L, 5L)));
         when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.empty());
-        when(dailyStatRepo.findByUserIdAndGroupIdAndResourceTypeAndDate(1L, 5L, ResourceType.TRAFFIC, now.toLocalDate()))
-            .thenReturn(Optional.empty());
 
         svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 10.0, now, null);
-
-        ArgumentCaptor<DailyUsageStatEntity> dc = ArgumentCaptor.forClass(DailyUsageStatEntity.class);
-        verify(dailyStatRepo).save(dc.capture());
-        assertEquals(5L, dc.getValue().getGroupId());
-        assertEquals(1L, dc.getValue().getPeriodId());
-        assertEquals(now.toLocalDate(), dc.getValue().getDate());
-        assertEquals(10.0, dc.getValue().getAmount());
 
         ArgumentCaptor<ConsumptionEventEntity> ec = ArgumentCaptor.forClass(ConsumptionEventEntity.class);
         verify(eventRepo).save(ec.capture());
         assertEquals(5L, ec.getValue().getGroupId());
+        verify(dailyStatRepo, never()).save(any());
     }
 
     @Test void accumulatesAmountIntoExistingDailyStat() {
         setupCommonStubs();
         when(memberRepo.findAllByUserIdAndStatus(1L, GroupMemberEntity.MemberStatus.ACTIVE))
             .thenReturn(List.of(member(1L, 5L)));
-        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.empty());
+        when(limitRepo.findByUserIdAndGroupIdAndResourceType(1L, 5L, ResourceType.TRAFFIC))
+            .thenReturn(Optional.empty());
+        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.of(sub(5L)));
+        when(balanceRepo.findByGroupIdAndPeriodIdForUpdate(5L, 1L))
+            .thenReturn(Optional.of(balance(5L, 1L, 500.0, 1000L)));
+        when(usageRepo.findByUserIdAndGroupIdAndPeriodIdAndResourceType(1L, 5L, 1L, ResourceType.TRAFFIC))
+            .thenReturn(Optional.empty());
         DailyUsageStatEntity existing = new DailyUsageStatEntity();
         existing.setUserId(1L); existing.setGroupId(5L); existing.setPeriodId(1L);
         existing.setResourceType(ResourceType.TRAFFIC); existing.setDate(now.toLocalDate());
@@ -131,6 +129,40 @@ class ConsumptionEventServiceTest {
         ArgumentCaptor<DailyUsageStatEntity> dc = ArgumentCaptor.forClass(DailyUsageStatEntity.class);
         verify(dailyStatRepo).save(dc.capture());
         assertEquals(10.0, dc.getValue().getAmount());
+    }
+
+    @Test void doesNotAccumulateDailyStatForBlockedUser() {
+        setupCommonStubs();
+        UserLimitEntity blocked = limit(1L, 5L, ResourceType.MINUTES, 100.0, true);
+        when(limitRepo.findByUserIdAndGroupIdAndResourceType(1L, 5L, ResourceType.MINUTES))
+            .thenReturn(Optional.of(blocked));
+        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.of(sub(5L)));
+
+        svc.saveConsumptionEvent("blocked", 1L, "MINUTES", 25.0, now, 5L);
+
+        verify(eventRepo).save(any());
+        verify(usageRepo, never()).save(any());
+        verify(dailyStatRepo, never()).save(any());
+    }
+
+    @Test void accumulatesOnlyDeductedAmountWhenGroupBalanceIsLowerThanEvent() {
+        setupCommonStubs();
+        when(limitRepo.findByUserIdAndGroupIdAndResourceType(1L, 5L, ResourceType.TRAFFIC))
+            .thenReturn(Optional.empty());
+        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.of(sub(5L)));
+        when(balanceRepo.findByGroupIdAndPeriodIdForUpdate(5L, 1L))
+            .thenReturn(Optional.of(balance(5L, 1L, 5.0, 1000L)));
+        when(usageRepo.findByUserIdAndGroupIdAndPeriodIdAndResourceType(1L, 5L, 1L, ResourceType.TRAFFIC))
+            .thenReturn(Optional.empty());
+        when(limitRepo.findAllByGroupIdAndResourceType(5L, ResourceType.TRAFFIC)).thenReturn(List.of());
+        when(dailyStatRepo.findByUserIdAndGroupIdAndResourceTypeAndDate(1L, 5L, ResourceType.TRAFFIC, now.toLocalDate()))
+            .thenReturn(Optional.empty());
+
+        svc.saveConsumptionEvent("partial", 1L, "TRAFFIC", 50.0, now, 5L);
+
+        ArgumentCaptor<DailyUsageStatEntity> dc = ArgumentCaptor.forClass(DailyUsageStatEntity.class);
+        verify(dailyStatRepo).save(dc.capture());
+        assertEquals(5.0, dc.getValue().getAmount());
     }
 
     @Test void skipsDailyStatWhenUserHasNoActiveGroup() {
@@ -252,7 +284,7 @@ class ConsumptionEventServiceTest {
         assertFalse(ul.getIsBlocked());
     }
 
-    @Test void capsDeductionAtPersonalLimitRemaining() {
+    @Test void accountsFullEventEvenAbovePersonalLimitAndBlocks() {
         setupCommonStubs();
         UserLimitEntity ul = limit(1L, 5L, ResourceType.TRAFFIC, 100.0, false);
         GroupPackageBalanceEntity bal = balance(5L, 1L, 500.0, 1000L);
@@ -267,8 +299,8 @@ class ConsumptionEventServiceTest {
 
         svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 50.0, now, 5L);
 
-        assertEquals(100.0, usage.getUsedValue());
-        assertEquals(490.0, bal.getRemainingTraffic());
+        assertEquals(140.0, usage.getUsedValue());
+        assertEquals(450.0, bal.getRemainingTraffic());
         assertTrue(ul.getIsBlocked());
         // Персональный лимит не должен блокировать остальных участников: баланс группы не исчерпан.
         verify(limitRepo, never()).findAllByGroupIdAndResourceType(anyLong(), any());
@@ -325,7 +357,7 @@ class ConsumptionEventServiceTest {
         verify(usageRepo, never()).save(any());
     }
 
-    @Test void blocksUserWhenPersonalLimitAlreadyExhaustedBeforeDeduction() {
+    @Test void deductsEventWhenPersonalLimitAlreadyExhaustedAndKeepsUserBlocked() {
         setupCommonStubs();
         UserLimitEntity ul = limit(1L, 5L, ResourceType.TRAFFIC, 100.0, false);
         GroupPackageBalanceEntity bal = balance(5L, 1L, 500.0, 1000L);
@@ -340,7 +372,7 @@ class ConsumptionEventServiceTest {
         svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 10.0, now, 5L);
 
         assertTrue(ul.getIsBlocked());
-        assertEquals(500.0, bal.getRemainingTraffic());
+        assertEquals(490.0, bal.getRemainingTraffic());
     }
 
     @Test void calculatesPeriodNumberFromCurrentVirtualTime() {
@@ -386,8 +418,8 @@ class ConsumptionEventServiceTest {
 
         svc.saveConsumptionEvent("late-event", 1L, "TRAFFIC", 50.0, marchEvent, 5L);
 
-        assertEquals(100.0, usage.getUsedValue());
-        assertEquals(490.0, bal.getRemainingTraffic());
+        assertEquals(140.0, usage.getUsedValue());
+        assertEquals(450.0, bal.getRemainingTraffic());
         assertTrue(ul.getIsBlocked());
 
         ArgumentCaptor<ConsumptionEventEntity> ec = ArgumentCaptor.forClass(ConsumptionEventEntity.class);

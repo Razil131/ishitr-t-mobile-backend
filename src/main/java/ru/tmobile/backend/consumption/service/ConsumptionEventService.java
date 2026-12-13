@@ -83,12 +83,13 @@ public class ConsumptionEventService {
             .orElse(null);
 
         boolean canDeduct = isValidConsumption(resolvedGroupId, eventId, userId, limitResType, now, periodNumber, userLimit);
+        double deductedAmount = 0d;
         if (canDeduct) {
-            deductResource(userId, resolvedGroupId, eventId, amount, periodNumber, limitResType, userLimit);
+            deductedAmount = deductResource(userId, resolvedGroupId, eventId, amount, periodNumber, limitResType, userLimit);
         }
 
-        if (resolvedGroupId != null) {
-            accumulateDailyUsage(userId, resolvedGroupId, limitResType, amount, periodNumber, now);
+        if (resolvedGroupId != null && deductedAmount > 0d) {
+            accumulateDailyUsage(userId, resolvedGroupId, limitResType, deductedAmount, periodNumber, now);
         }
 
         ConsumptionEventEntity consumptionEvent = new ConsumptionEventEntity();
@@ -135,20 +136,27 @@ public class ConsumptionEventService {
         dailyUsageStatRepository.save(stat);
     }
 
-    private void deductResource(Long userId, Long groupId, String eventId, Double amount, Long periodNumber, ResourceType limitResType, UserLimitEntity userLimit){
+    private double deductResource(Long userId, Long groupId, String eventId, Double amount, Long periodNumber, ResourceType limitResType, UserLimitEntity userLimit){
         GroupPackageBalanceEntity balance = groupPackageBalanceRepository
             .findByGroupIdAndPeriodIdForUpdate(groupId, periodNumber).orElse(null);
 
         if (balance == null) {
             log.warn("No group balance for group={}, period={}: eventId={}", groupId, periodNumber, eventId);
-            return;
+            return 0d;
+        }
+
+        double requestedAmount = limitResType == ResourceType.MINUTES
+            ? Math.round(amount)
+            : amount;
+        if (requestedAmount <= 0d) {
+            log.debug("Event amount {} {} rounds to zero, nothing deducted: eventId={}",
+                amount, limitResType, eventId);
+            return 0d;
         }
 
         UserUsageEntity userUsage = userUsageRepository
             .findByUserIdAndGroupIdAndPeriodIdAndResourceType(userId,groupId,periodNumber,limitResType)
             .orElse(null);
-
-        Double currentUsed = (userUsage != null)? userUsage.getUsedValue() : 0.0;
 
         double currentRemaining;
         if (limitResType == ResourceType.TRAFFIC) {
@@ -158,24 +166,20 @@ public class ConsumptionEventService {
         }
 
         boolean hasPersonalLimit = userLimit != null;
-        double personalAvailable = hasPersonalLimit
-            ? Math.max(0.0, userLimit.getLimitValue() - currentUsed)
-            : amount;
-        double effectiveAmount = Math.min(amount, personalAvailable);
-        double deductible = Math.min(currentRemaining, effectiveAmount);
+        double deductible = Math.min(currentRemaining, requestedAmount);
 
         if (deductible <= 0) {
-            if (hasPersonalLimit && personalAvailable <= 0) {
+            if (hasPersonalLimit) {
                 userLimit.setIsBlocked(true);
                 userLimitRepository.save(userLimit);
-                log.info("User {} blocked for {} (personal limit reached before deduction): eventId={}",
+                log.info("User {} blocked for {} (no remaining balance to deduct): eventId={}",
                     userId, limitResType, eventId);
             } else {
                 log.warn("Group balance is zero for group={}, period={}, type={}: eventId={}",
                     groupId, periodNumber, limitResType, eventId);
                 blockAllGroupMembers(groupId, limitResType, eventId);
             }
-            return;
+            return 0d;
         }
 
         if (limitResType == ResourceType.TRAFFIC) {
@@ -194,18 +198,19 @@ public class ConsumptionEventService {
 
         userUsageRepository.save(userUsage);
 
-        if (hasPersonalLimit && userUsage.getUsedValue() >= userLimit.getLimitValue()) {
+        if (hasPersonalLimit && userUsage.getUsedValue() >= userLimit.getLimitValue() - 1e-9) {
             userLimit.setIsBlocked(true);
             userLimitRepository.save(userLimit);
             log.info("User {} blocked for {} (personal limit reached): eventId={}",
                 userId, limitResType, eventId);
         }
 
-        if (deductible < effectiveAmount) {
+        if (deductible < requestedAmount) {
             log.warn("Group balance exhausted for group={}, period={}, type={}: deducted {} of {}, eventId={}",
-                groupId, periodNumber, limitResType, deductible, effectiveAmount, eventId);
+                groupId, periodNumber, limitResType, deductible, requestedAmount, eventId);
             blockAllGroupMembers(groupId, limitResType, eventId);
         }
+        return deductible;
     }
 
     private void blockAllGroupMembers(Long groupId, ResourceType resourceType, String eventId){

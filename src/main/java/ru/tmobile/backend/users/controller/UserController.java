@@ -1,12 +1,16 @@
 package ru.tmobile.backend.users.controller;
 
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.stream.Collectors;
 
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
@@ -16,12 +20,14 @@ import lombok.RequiredArgsConstructor;
 import ru.tmobile.backend.auth.dto.UpdateUserRequest;
 import ru.tmobile.backend.auth.dto.UserProfileResponse;
 import ru.tmobile.backend.auth.security.AuthContext;
+import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.exception.AuthenticationException;
-import ru.tmobile.backend.groups.entity.FamilyGroupEntity;
+import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.groups.entity.GroupMemberEntity;
 import ru.tmobile.backend.groups.entity.GroupMemberEntity.MemberStatus;
-import ru.tmobile.backend.groups.repository.FamilyGroupRepository;
 import ru.tmobile.backend.groups.repository.GroupMemberRepository;
+import ru.tmobile.backend.users.dto.UserCreateRequest;
+import ru.tmobile.backend.users.dto.UserResponse;
 import ru.tmobile.backend.users.entity.UserEntity;
 import ru.tmobile.backend.users.repository.UserRepository;
 import ru.tmobile.backend.users.service.UserService;
@@ -33,8 +39,8 @@ public class UserController {
 
     private final UserRepository userRepository;
     private final GroupMemberRepository groupMemberRepository;
-    private final FamilyGroupRepository familyGroupRepository;
     private final UserService userService;
+    private final VirtualClockService virtualClock;
 
     @GetMapping("/active")
     public List<Long> getActiveUsers() {
@@ -42,37 +48,39 @@ public class UserController {
     }
 
     @GetMapping
-    public List<Map<String, Object>> getUsers() {
-        List<UserEntity> users = userRepository.findAll();
-        List<GroupMemberEntity> members = groupMemberRepository.findAll();
-        List<FamilyGroupEntity> groups = familyGroupRepository.findAll();
+    public List<UserResponse> getUsers() {
+        return userRepository.findAll().stream()
+                .map(this::toResponse)
+                .toList();
+    }
 
-        Map<Long, GroupMemberEntity> memberMap = members.stream()
-                .collect(Collectors.toMap(GroupMemberEntity::getUserId, m -> m, (a, b) -> a));
-        Map<Long, FamilyGroupEntity> groupMap = groups.stream()
-                .collect(Collectors.toMap(FamilyGroupEntity::getId, g -> g, (a, b) -> a));
+    @PostMapping
+    public ResponseEntity<UserResponse> createUser(@Valid @RequestBody UserCreateRequest request) {
+        String phone = request.phoneNumber();
+        if (userRepository.existsByPhoneNumber(phone)) {
+            throw new BusinessRuleViolationException(
+                "USER_ALREADY_EXISTS",
+                "User with this phone number already exists",
+                HttpStatus.CONFLICT);
+        }
 
-        return users.stream().map(u -> {
-            GroupMemberEntity member = memberMap.get(u.getId());
-            String groupName = "";
-            if (member != null) {
-                FamilyGroupEntity group = groupMap.get(member.getGroupId());
-                if (group != null) {
-                    Optional<UserEntity> owner = userRepository.findById(group.getOwnerId());
-                    groupName = owner.map(o -> "Семья " + o.getName().split(" ")[0])
-                            .orElse("Группа #" + group.getId());
-                }
-            }
-            return Map.<String, Object>of(
-                    "user_id", u.getId(),
-                    "phone_number", u.getPhoneNumber(),
-                    "name", u.getName() != null ? u.getName() : "",
-                    "group_id", member != null ? member.getGroupId() : 0L,
-                    "group_name", groupName,
-                    "role", member != null ? member.getRole().name() : "MEMBER",
-                    "status", member != null ? member.getStatus().name() : "INACTIVE"
-            );
-        }).collect(Collectors.toList());
+        ZoneId zone = virtualClock.getZone();
+        OffsetDateTime now = virtualClock.instant().atZone(zone).toOffsetDateTime();
+
+        UserEntity user = new UserEntity();
+        user.setPhoneNumber(phone);
+        user.setCreatedAt(now);
+        userRepository.save(user);
+
+        return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(user));
+    }
+
+    @GetMapping("/{userId}")
+    public UserResponse getUser(@PathVariable Long userId) {
+        UserEntity user = userRepository.findById(userId)
+            .orElseThrow(() -> new BusinessRuleViolationException(
+                "USER_NOT_FOUND", "User not found: " + userId, HttpStatus.NOT_FOUND));
+        return toResponse(user);
     }
 
     @GetMapping("/me")
@@ -92,5 +100,20 @@ public class UserController {
         }
         return userService.updateProfile(userId, request);
     }
-    
+
+    private UserResponse toResponse(UserEntity user) {
+        GroupMemberEntity membership = groupMemberRepository.findByUserId(user.getId()).stream()
+            .max(Comparator.comparing(GroupMemberEntity::getId))
+            .orElse(null);
+        if (membership == null) {
+            return new UserResponse(user.getId(), user.getPhoneNumber(), null, null, null);
+        }
+        return new UserResponse(
+            user.getId(),
+            user.getPhoneNumber(),
+            membership.getGroupId(),
+            membership.getRole().name(),
+            membership.getStatus().name()
+        );
+    }
 }

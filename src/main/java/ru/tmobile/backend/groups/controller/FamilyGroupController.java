@@ -4,6 +4,7 @@ import java.util.List;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -30,15 +31,16 @@ import ru.tmobile.backend.groups.analytics.service.GroupStatisticsService;
 import ru.tmobile.backend.groups.dto.AddMemberRequest;
 import ru.tmobile.backend.groups.dto.BatchUpdateLimitsRequest;
 import ru.tmobile.backend.groups.dto.BatchUpdateLimitsResponse;
-import ru.tmobile.backend.groups.dto.Contact;
-import ru.tmobile.backend.groups.dto.ContactsResponse;
 import ru.tmobile.backend.groups.dto.FamilyGroupCreateRequest;
 import ru.tmobile.backend.groups.dto.FamilyGroupResponse;
 import ru.tmobile.backend.groups.dto.GroupDetailResponse;
 import ru.tmobile.backend.groups.dto.GroupLimitsResponse;
+import ru.tmobile.backend.groups.dto.OwnershipTransferResponse;
+import ru.tmobile.backend.groups.dto.PendingOwnershipTransfersResponse;
 import ru.tmobile.backend.groups.dto.SetLimitRequest;
+import ru.tmobile.backend.groups.dto.SubscriptionChangeRequest;
+import ru.tmobile.backend.groups.dto.SubscriptionResponse;
 import ru.tmobile.backend.groups.dto.TransferOwnershipRequest;
-import ru.tmobile.backend.groups.dto.TransferPendingResponse;
 import ru.tmobile.backend.groups.dto.UserLimitResponse;
 import ru.tmobile.backend.groups.entity.FamilyGroupEntity;
 import ru.tmobile.backend.groups.entity.FamilyGroupEntity.GroupStatus;
@@ -48,8 +50,8 @@ import ru.tmobile.backend.groups.repository.FamilyGroupRepository;
 import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.service.FamilyGroupService;
 import ru.tmobile.backend.groups.service.GroupDetailsService;
+import ru.tmobile.backend.groups.service.SubscriptionService;
 import ru.tmobile.backend.groups.service.UserLimitService;
-import ru.tmobile.backend.users.repository.UserRepository;
 
 @RestController
 @RequestMapping("/api/v1/groups")
@@ -60,28 +62,30 @@ public class FamilyGroupController {
     private final GroupDetailsService groupDetailsService;
     private final FamilyGroupRepository groupRepository;
     private final GroupMemberRepository memberRepository;
-    private final UserRepository userRepository;
     private final UserLimitService userLimitService;
     private final GroupPeriodService groupPeriodService;
     private final GroupStatisticsService groupStatisticsService;
     private final GroupForecastService groupForecastService;
     private final GroupHistoryService groupHistoryService;
+    private final SubscriptionService subscriptionService;
 
     @GetMapping
     public List<FamilyGroupResponse> getGroups() {
         return groupRepository.findAll().stream()
+            .filter(group -> group.getStatus() == GroupStatus.ACTIVE)
             .map(this::toResponse)
             .toList();
     }
 
     @GetMapping("/{groupId}")
-    public GroupDetailResponse getGroup(@PathVariable Long groupId) {
-        FamilyGroupEntity group = groupRepository.findByIdAndStatus(groupId, GroupStatus.ACTIVE)
+    public ResponseEntity<?> getGroup(@PathVariable Long groupId) {
+        FamilyGroupEntity group = groupRepository.findById(groupId)
+            .filter(g -> g.getStatus() == GroupStatus.ACTIVE)
             .orElseThrow(() -> new BusinessRuleViolationException(
                 "GROUP_NOT_FOUND", "Group not found: " + groupId, HttpStatus.NOT_FOUND));
 
         Long callerId = AuthContext.getUserId();
-        boolean isAdmin = "ADMIN".equals(AuthContext.getRole());
+        boolean isAdmin = "ADMIN".equalsIgnoreCase(AuthContext.getRole());
         boolean isMember = callerId != null && memberRepository
             .findByGroupIdAndUserIdAndStatus(groupId, callerId, MemberStatus.ACTIVE).isPresent();
 
@@ -89,20 +93,43 @@ public class FamilyGroupController {
             throw new AuthorizationException("FORBIDDEN", "User is not a member of the group");
         }
 
-        return groupDetailsService.toDetailResponse(group);
+        if (isAdminContract()) {
+            return ResponseEntity.ok(toResponse(group));
+        }
+        return ResponseEntity.ok(groupDetailsService.toDetailResponse(group));
     }
 
     @PostMapping
-    public ResponseEntity<GroupDetailResponse> createGroup(@Valid @RequestBody FamilyGroupCreateRequest request) {
-        FamilyGroupEntity group = familyGroupService.createGroup(request.ownerId(), request.memberIds());
+    public ResponseEntity<?> createGroup(@Valid @RequestBody FamilyGroupCreateRequest request) {
+        Long callerId = AuthContext.getUserId();
+        boolean adminRequest = isAdminContract();
+        Long ownerId = adminRequest && request.ownerId() != null ? request.ownerId() : callerId;
+        if (ownerId == null) {
+            ownerId = request.ownerId();
+        }
+        if (ownerId == null) {
+            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
+        }
+        String role = AuthContext.getRole();
+        if (adminRequest && request.ownerId() != null && callerId != null
+                && !"ADMIN".equalsIgnoreCase(role) && !request.ownerId().equals(callerId)) {
+            throw new AuthorizationException("FORBIDDEN", "Only the owner or an administrator can create a group");
+        }
+
+        FamilyGroupEntity group = familyGroupService.createGroup(ownerId, request.name(), request.memberIds(), adminRequest);
+        if (adminRequest) {
+            return ResponseEntity.status(HttpStatus.CREATED).body(toResponse(group));
+        }
         return ResponseEntity.status(HttpStatus.CREATED).body(groupDetailsService.toDetailResponse(group));
     }
 
     @PostMapping("/{groupId}/members")
-    public ResponseEntity<Void> addMember(@PathVariable Long groupId, @Valid @RequestBody AddMemberRequest request) {
+    public ResponseEntity<GroupDetailResponse> addMember(@PathVariable Long groupId,
+                                                          @Valid @RequestBody AddMemberRequest request) {
         Long callerId = AuthContext.getUserId();
-        familyGroupService.addMember(groupId, request.userId(), callerId);
-        return ResponseEntity.status(HttpStatus.CREATED).build();
+        FamilyGroupEntity group = familyGroupService.addMember(
+            groupId, request.userId(), request.phoneNumber(), callerId);
+        return ResponseEntity.status(HttpStatus.CREATED).body(groupDetailsService.toDetailResponse(group));
     }
 
     @PostMapping("/{groupId}/members/{userId}/exclude")
@@ -119,25 +146,49 @@ public class FamilyGroupController {
         return ResponseEntity.noContent().build();
     }
 
-    @PostMapping("/{groupId}/transfer")
-    public ResponseEntity<TransferPendingResponse> initiateTransfer(@PathVariable Long groupId, @Valid @RequestBody TransferOwnershipRequest request) {
+    @PostMapping("/{groupId}/transfer-ownership")
+    public ResponseEntity<OwnershipTransferResponse> initiateTransfer(
+            @PathVariable Long groupId,
+            @Valid @RequestBody TransferOwnershipRequest request) {
         Long callerId = AuthContext.getUserId();
-        TransferPendingResponse response = familyGroupService.initiateTransfer(groupId, request.newOwnerId(), callerId);
-        return ResponseEntity.ok(response);
+        OwnershipTransferResponse response =
+            familyGroupService.initiateTransfer(groupId, request.newOwnerId(), callerId);
+        return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
 
-    @PostMapping("/{groupId}/transfer/accept")
-    public ResponseEntity<GroupDetailResponse> acceptTransfer(@PathVariable Long groupId) {
+    @PostMapping("/{groupId}/transfer-ownership/{transferId}/accept")
+    public ResponseEntity<OwnershipTransferResponse> acceptTransfer(
+            @PathVariable Long groupId, @PathVariable Long transferId) {
         Long callerId = AuthContext.getUserId();
-        FamilyGroupEntity group = familyGroupService.acceptTransfer(groupId, callerId);
-        return ResponseEntity.ok(groupDetailsService.toDetailResponse(group));
+        return ResponseEntity.ok(familyGroupService.acceptTransfer(groupId, transferId, callerId));
     }
-    
+
+    @PostMapping("/{groupId}/transfer-ownership/{transferId}/decline")
+    public ResponseEntity<Void> declineTransfer(
+            @PathVariable Long groupId, @PathVariable Long transferId) {
+        Long callerId = AuthContext.getUserId();
+        familyGroupService.declineTransfer(groupId, transferId, callerId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/{groupId}/transfer-ownership/{transferId}")
+    public ResponseEntity<Void> cancelTransfer(
+            @PathVariable Long groupId, @PathVariable Long transferId) {
+        Long callerId = AuthContext.getUserId();
+        familyGroupService.cancelTransfer(groupId, transferId, callerId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @GetMapping("/{groupId}/transfer-ownership/pending")
+    public PendingOwnershipTransfersResponse getPendingTransfers(@PathVariable Long groupId) {
+        Long callerId = AuthContext.getUserId();
+        return familyGroupService.getPendingTransfers(groupId, callerId);
+    }
 
     @PostMapping("/{groupId}/disband")
     public ResponseEntity<Void> disbandGroup(@PathVariable Long groupId) {
         Long callerId = AuthContext.getUserId();
-        familyGroupService.disbandGroup(groupId, callerId);
+        familyGroupService.disbandGroup(groupId, callerId, isAdminContract());
         return ResponseEntity.noContent().build();
     }
 
@@ -157,22 +208,6 @@ public class FamilyGroupController {
                 "GROUP_NOT_FOUND", "User has no active group", HttpStatus.NOT_FOUND));
 
         return groupDetailsService.toDetailResponse(group);
-    }
-
-    @GetMapping("/contacts")
-    public ContactsResponse getContacts() {
-        Long callerId = AuthContext.getUserId();
-        if (callerId == null) {
-            throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
-        }
-
-        List<Long> busyUserIds = memberRepository.findUserIdsByStatus(MemberStatus.ACTIVE);
-        List<Contact> contacts = userRepository.findAll().stream()
-            .filter(u -> !busyUserIds.contains(u.getId()))
-            .map(u -> new Contact(u.getId(), u.getPhoneNumber(), u.getName()))
-            .toList();
-
-        return new ContactsResponse(contacts);
     }
 
     @PutMapping("/{groupId}/members/{userId}/limits")
@@ -195,6 +230,20 @@ public class FamilyGroupController {
             throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
         }
         return groupDetailsService.toLimitResponse(group, callerId);
+    }
+
+    @GetMapping("/{groupId}/subscription")
+    public SubscriptionResponse getSubscription(@PathVariable Long groupId) {
+        Long callerId = AuthContext.getUserId();
+        return subscriptionService.getSubscription(groupId, callerId);
+    }
+
+    @PutMapping("/{groupId}/subscription")
+    public SubscriptionResponse changeSubscription(
+            @PathVariable Long groupId,
+            @Valid @RequestBody SubscriptionChangeRequest request) {
+        Long callerId = AuthContext.getUserId();
+        return subscriptionService.changePackage(groupId, request.packageId(), callerId);
     }
 
     @PutMapping("/{groupId}/limits")
@@ -250,6 +299,11 @@ public class FamilyGroupController {
             throw new AuthenticationException("UNAUTHENTICATED", "User not authenticated");
         }
         return groupHistoryService.getHistory(groupId, callerId, limit, offset);
+    }
+
+    private boolean isAdminContract() {
+        String role = AuthContext.getRole();
+        return role != null && !"USER".equalsIgnoreCase(role);
     }
 
     private FamilyGroupResponse toResponse(FamilyGroupEntity group) {

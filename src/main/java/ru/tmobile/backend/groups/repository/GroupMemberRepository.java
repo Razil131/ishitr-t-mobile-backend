@@ -13,8 +13,10 @@ import ru.tmobile.backend.groups.entity.GroupMemberEntity.MemberStatus;
 
 public interface GroupMemberRepository extends JpaRepository<GroupMemberEntity, Long> {
     Optional<GroupMemberEntity> findByUserIdAndStatus(Long userId, MemberStatus status);
+    List<GroupMemberEntity> findByUserId(Long userId);
     List<GroupMemberEntity> findAllByUserIdAndStatus(Long userId, MemberStatus status);
     List<GroupMemberEntity> findByGroupIdAndStatus(Long groupId, MemberStatus status);
+    List<GroupMemberEntity> findByGroupId(Long groupId);
     List<GroupMemberEntity> findByStatus(MemberStatus status);
 
     @Query("SELECT gm.userId FROM GroupMemberEntity gm WHERE gm.status = :status")

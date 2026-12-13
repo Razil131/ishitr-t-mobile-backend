@@ -10,6 +10,7 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import ru.tmobile.backend.auth.repository.UserSessionRepository;
 import ru.tmobile.backend.shared.dto.ErrorResponse;
 import tools.jackson.databind.ObjectMapper;
 
@@ -29,10 +30,13 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
     private final JwtTokenProvider tokenProvider;
     private final ObjectMapper objectMapper;
+    private final UserSessionRepository userSessionRepository;
 
-    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider, ObjectMapper objectMapper) {
+    public JwtAuthenticationFilter(JwtTokenProvider tokenProvider, ObjectMapper objectMapper,
+                                   UserSessionRepository userSessionRepository) {
         this.tokenProvider = tokenProvider;
         this.objectMapper = objectMapper;
+        this.userSessionRepository = userSessionRepository;
     }
 
     @Override
@@ -52,6 +56,15 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         if (!tokenProvider.validateAccessToken(token)) {
             writeErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED,
                 "UNAUTHORIZED", "Invalid or expired JWT token");
+            return;
+        }
+
+        boolean revoked = userSessionRepository.findByAccessToken(token)
+                .map(session -> session.getRevokedAt() != null)
+                .orElse(false);
+        if (revoked) {
+            writeErrorResponse(response, HttpServletResponse.SC_UNAUTHORIZED,
+                "UNAUTHORIZED", "Session has been revoked");
             return;
         }
 

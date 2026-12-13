@@ -1,8 +1,18 @@
 package ru.tmobile.backend.auth.service;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -20,11 +30,11 @@ import ru.tmobile.backend.auth.dto.LogoutRequest;
 import ru.tmobile.backend.auth.dto.RefreshRequest;
 import ru.tmobile.backend.auth.dto.RefreshResponse;
 import ru.tmobile.backend.auth.entity.UserSessionEntity;
-import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.auth.repository.AuthCodeRepository;
-import ru.tmobile.backend.users.repository.UserRepository;
 import ru.tmobile.backend.auth.repository.UserSessionRepository;
 import ru.tmobile.backend.auth.security.JwtTokenProvider;
+import ru.tmobile.backend.exception.BusinessRuleViolationException;
+import ru.tmobile.backend.users.repository.UserRepository;
 @ExtendWith(MockitoExtension.class)
 class AuthServiceRefreshLogoutTest {
     @Mock UserRepository users;
@@ -35,7 +45,7 @@ class AuthServiceRefreshLogoutTest {
     OffsetDateTime now;
 
     @BeforeEach void up() {
-        svc = new AuthService(users, codes, sessions, jwt);
+        svc = new AuthService(users, codes, sessions, jwt, new AuthCodeAttemptService(codes));
         now = OffsetDateTime.now(ZoneOffset.UTC);
     }
 
@@ -103,7 +113,7 @@ class AuthServiceRefreshLogoutTest {
         UserSessionEntity active = sess(4L, "ref-logout", now.plusDays(5));
         when(sessions.findByRefreshTokenAndRevokedAtIsNull("ref-logout")).thenReturn(Optional.of(active));
 
-        svc.logout(new LogoutRequest("ref-logout"));
+        svc.logout(new LogoutRequest("ref-logout"), null);
 
         assertNotNull(active.getRevokedAt());
         verify(sessions).save(active);
@@ -111,7 +121,7 @@ class AuthServiceRefreshLogoutTest {
 
     @Test void logoutIsIdempotentForUnknownToken() {
         when(sessions.findByRefreshTokenAndRevokedAtIsNull("ghost")).thenReturn(Optional.empty());
-        assertDoesNotThrow(() -> svc.logout(new LogoutRequest("ghost")));
+        assertDoesNotThrow(() -> svc.logout(new LogoutRequest("ghost"), null));
         verify(sessions, never()).save(any());
     }
 }

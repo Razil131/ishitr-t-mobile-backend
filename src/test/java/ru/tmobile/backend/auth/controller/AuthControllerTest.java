@@ -26,12 +26,13 @@ import ru.tmobile.backend.auth.dto.RefreshResponse;
 import ru.tmobile.backend.auth.dto.RequestCodeRequest;
 import ru.tmobile.backend.auth.dto.RequestCodeResponse;
 import ru.tmobile.backend.auth.dto.TokenPair;
+import ru.tmobile.backend.auth.dto.UserProfile;
 import ru.tmobile.backend.auth.dto.VerifyCodeRequest;
 import ru.tmobile.backend.auth.dto.VerifyCodeResponse;
-import ru.tmobile.backend.auth.dto.UserProfile;
+import ru.tmobile.backend.auth.service.AuthService;
+import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.exception.GlobalExceptionHandler;
-import ru.tmobile.backend.auth.service.AuthService;
 class AuthControllerTest {
     MockMvc mockMvc;
     AuthService authService;
@@ -40,7 +41,7 @@ class AuthControllerTest {
     @BeforeEach void up() {
         authService = mock(AuthService.class);
         mockMvc = MockMvcBuilders.standaloneSetup(new AuthController(authService))
-            .setControllerAdvice(new GlobalExceptionHandler())
+            .setControllerAdvice(new GlobalExceptionHandler(new VirtualClockService()))
             .build();
         json = new ObjectMapper();
     }
@@ -87,8 +88,8 @@ class AuthControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(new VerifyCodeRequest(UUID.randomUUID(), "0000"))))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.error.code").value("INVALID_SESSION"))
-            .andExpect(jsonPath("$.error.message").value("Session not found"));
+            .andExpect(jsonPath("$.error_code").value("INVALID_SESSION"))
+            .andExpect(jsonPath("$.message").value("Session not found"));
     }
 
     @Test void verifyCodeMapsTooManyRequestsStatus() throws Exception {
@@ -99,7 +100,7 @@ class AuthControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(new VerifyCodeRequest(UUID.randomUUID(), "0000"))))
             .andExpect(status().isTooManyRequests())
-            .andExpect(jsonPath("$.error.code").value("MAX_ATTEMPTS_EXCEEDED"));
+            .andExpect(jsonPath("$.error_code").value("MAX_ATTEMPTS_EXCEEDED"));
     }
 
     @Test void refreshReturns200WithNewTokenPair() throws Exception {
@@ -123,7 +124,7 @@ class AuthControllerTest {
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(new RefreshRequest("bad"))))
             .andExpect(status().isUnauthorized())
-            .andExpect(jsonPath("$.error.code").value("INVALID_REFRESH_TOKEN"));
+            .andExpect(jsonPath("$.error_code").value("INVALID_REFRESH_TOKEN"));
     }
 
     @Test void logoutReturns204AndInvokesService() throws Exception {

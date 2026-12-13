@@ -40,6 +40,9 @@ public class GroupMemberEntity {
     @Column(name = "joined_at", nullable = false)
     private OffsetDateTime joinedAt;
 
+    @Column(name = "left_at")
+    private OffsetDateTime leftAt;
+
     public enum MemberRole {
         OWNER, MEMBER
     }

@@ -5,6 +5,7 @@ import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.List;
 
 import org.springframework.stereotype.Service;
@@ -47,6 +48,43 @@ public class BillingPeriodService {
         for (GroupSubscriptionEntity sub : expired) {
             rolloverGroup(sub, now);
         }
+    }
+
+    /**
+     * Makes sure the group has a subscription for the virtual-time period that contains
+     * {@code now}. Reads of group details use this lazily so a backend started after a
+     * period boundary (or with old seed data) still returns the contract-required package.
+     */
+    @Transactional
+    public void ensureCurrentPeriod(Long groupId, OffsetDateTime now) {
+        if (subscriptionRepository.findActiveByGroupId(groupId, now).isPresent()) {
+            return;
+        }
+        var latest = subscriptionRepository.findLatestByGroupId(groupId);
+        if (latest.isPresent()) {
+            if (!latest.get().getPeriodEnd().isAfter(now)) {
+                rolloverGroup(latest.get(), now);
+            }
+            return;
+        }
+
+        ServicePackageEntity defaultPackage = packageRepository.findAll().stream()
+            .min(Comparator.comparing(ServicePackageEntity::getId))
+            .orElseThrow(() -> new IllegalStateException("No service packages configured"));
+        createInitialSubscription(groupId, defaultPackage, now);
+    }
+
+    private void createInitialSubscription(Long groupId, ServicePackageEntity pkg, OffsetDateTime now) {
+        YearMonth month = YearMonth.from(now.atZoneSameInstant(virtualClock.getZone()));
+        GroupSubscriptionEntity subscription = new GroupSubscriptionEntity();
+        subscription.setGroupId(groupId);
+        subscription.setPackageId(pkg.getId());
+        subscription.setPeriodStart(month.atDay(1).atStartOfDay(java.time.ZoneOffset.UTC).toOffsetDateTime());
+        subscription.setPeriodEnd(month.atEndOfMonth().atTime(23, 59, 59)
+            .atZone(java.time.ZoneOffset.UTC).toOffsetDateTime());
+        subscriptionRepository.save(subscription);
+
+        createBalanceForNewPeriod(groupId, periodId(now, virtualClock.getZone()), pkg.getId());
     }
 
     @Transactional 
@@ -109,7 +147,7 @@ public class BillingPeriodService {
     private OffsetDateTime nextPeriodStart(OffsetDateTime periodStart, ZoneId zone) {
         YearMonth current = YearMonth.from(periodStart.atZoneSameInstant(zone));
         return current.plusMonths(1).atDay(1)
-            .atStartOfDay(zone)
+            .atStartOfDay(java.time.ZoneOffset.UTC)
             .toOffsetDateTime();
     }
 
@@ -117,7 +155,7 @@ public class BillingPeriodService {
         YearMonth current = YearMonth.from(periodStart.atZoneSameInstant(zone));
         return current.plusMonths(1).atEndOfMonth()
             .atTime(23, 59, 59)
-            .atZone(zone)
+            .atZone(java.time.ZoneOffset.UTC)
             .toOffsetDateTime();
     }
 

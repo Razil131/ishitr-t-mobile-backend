@@ -28,6 +28,7 @@ import ru.tmobile.backend.groups.dto.UserLimitDetail;
 import ru.tmobile.backend.groups.dto.UserLimitResponse;
 import ru.tmobile.backend.groups.entity.FamilyGroupEntity;
 import ru.tmobile.backend.groups.entity.FamilyGroupEntity.GroupStatus;
+import ru.tmobile.backend.groups.entity.GroupMemberEntity;
 import ru.tmobile.backend.groups.entity.GroupMemberEntity.MemberStatus;
 import ru.tmobile.backend.groups.entity.UserLimitEntity;
 import ru.tmobile.backend.groups.repository.FamilyGroupRepository;
@@ -47,6 +48,29 @@ public class UserLimitService {
     private final GroupMemberRepository groupMemberRepository;
     private final VirtualClockService virtualClock;
     private final GroupAuditService auditService;
+
+    @Transactional
+    public void createInitialLimits(Long groupId, List<GroupMemberEntity> members,
+                                    double totalTraffic, double totalMinutes) {
+        List<UserLimitEntity> limits = new ArrayList<>();
+        for (GroupMemberEntity member : members) {
+            limits.add(initialLimit(member.getUserId(), groupId, ResourceType.TRAFFIC, totalTraffic));
+            limits.add(initialLimit(member.getUserId(), groupId, ResourceType.MINUTES, totalMinutes));
+        }
+        if (!limits.isEmpty()) {
+            userLimitRepository.saveAll(limits);
+        }
+    }
+
+    private UserLimitEntity initialLimit(Long userId, Long groupId, ResourceType type, double totalValue) {
+        UserLimitEntity limit = new UserLimitEntity();
+        limit.setUserId(userId);
+        limit.setGroupId(groupId);
+        limit.setResourceType(type);
+        limit.setLimitValue(totalValue);
+        limit.setIsBlocked(false);
+        return limit;
+    }
 
     @Transactional
     public UserLimitResponse setMemberLimit(Long groupId, Long userId,

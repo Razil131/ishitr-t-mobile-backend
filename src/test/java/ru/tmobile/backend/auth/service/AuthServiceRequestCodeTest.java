@@ -1,8 +1,15 @@
 package ru.tmobile.backend.auth.service;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -21,12 +28,12 @@ import org.springframework.http.HttpStatus;
 import ru.tmobile.backend.auth.dto.RequestCodeRequest;
 import ru.tmobile.backend.auth.dto.RequestCodeResponse;
 import ru.tmobile.backend.auth.entity.AuthCodeEntity;
-import ru.tmobile.backend.users.entity.UserEntity;
-import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.auth.repository.AuthCodeRepository;
-import ru.tmobile.backend.users.repository.UserRepository;
 import ru.tmobile.backend.auth.repository.UserSessionRepository;
 import ru.tmobile.backend.auth.security.JwtTokenProvider;
+import ru.tmobile.backend.exception.BusinessRuleViolationException;
+import ru.tmobile.backend.users.entity.UserEntity;
+import ru.tmobile.backend.users.repository.UserRepository;
 @ExtendWith(MockitoExtension.class)
 class AuthServiceRequestCodeTest {
     static final String PHONE = "+79991234567";
@@ -41,7 +48,7 @@ class AuthServiceRequestCodeTest {
     OffsetDateTime now;
 
     @BeforeEach void up() {
-        svc = new AuthService(users, codes, sessions, jwt);
+        svc = new AuthService(users, codes, sessions, jwt, new AuthCodeAttemptService(codes));
         now = OffsetDateTime.now(ZoneOffset.UTC);
     }
     UserEntity u(long id, OffsetDateTime cr) {
@@ -51,17 +58,32 @@ class AuthServiceRequestCodeTest {
         AuthCodeEntity e = new AuthCodeEntity(); e.setSessionId(s); e.setUserId(uid); e.setCode("0000"); e.setExpiresAt(exp); e.setAttemptsCount(att); e.setUsed(false); return e;
     }
 
-    @Test void reusesActiveCodeInsideCooldown() {
+    @Test void rejectsRepeatRequestInsideCooldown() {
         UserEntity user = u(1L, now.minusMinutes(10));
         AuthCodeEntity last = c(SID, 1L, now.plusSeconds(100), 0);
         last.setRequestedAt(now.minusSeconds(10));
         when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.of(user));
         when(codes.findTopByUserIdAndIsUsedFalseOrderByRequestedAtDesc(1L)).thenReturn(Optional.of(last));
-        RequestCodeResponse r = svc.requestCode(new RequestCodeRequest(PHONE));
-        assertEquals(SID, r.session_id()); assertEquals("0000", r.code()); assertEquals(180, r.code_ttl_seconds());
-        assertTrue(r.cooldown_seconds() >= 48 && r.cooldown_seconds() <= 51);
-        assertEquals(last.getExpiresAt(), r.expires_at());
+        BusinessRuleViolationException ex = assertThrows(BusinessRuleViolationException.class,
+            () -> svc.requestCode(new RequestCodeRequest(PHONE)));
+        assertEquals("COOLDOWN_ACTIVE", ex.getErrorCode());
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, ex.getHttpStatus());
+        assertTrue(ex.getRetryAfterSeconds() >= 48 && ex.getRetryAfterSeconds() <= 51);
+        assertFalse(last.isUsed());
         verify(codes, never()).save(any());
+    }
+
+    @Test void issuesNewCodeAfterCooldownPassed() {
+        UserEntity user = u(1L, now.minusMinutes(10));
+        AuthCodeEntity last = c(SID, 1L, now.plusSeconds(100), 0);
+        last.setRequestedAt(now.minusSeconds(70));
+        when(users.findByPhoneNumber(PHONE)).thenReturn(Optional.of(user));
+        when(codes.findTopByUserIdAndIsUsedFalseOrderByRequestedAtDesc(1L)).thenReturn(Optional.of(last));
+        when(codes.findAllByUserIdAndIsUsedFalseAndExpiresAtAfter(eq(1L), any())).thenReturn(List.of(last));
+        when(jwt.generateSessionId()).thenReturn(SID2);
+        RequestCodeResponse r = svc.requestCode(new RequestCodeRequest(PHONE));
+        assertEquals(SID2, r.session_id()); assertEquals(60, r.cooldown_seconds());
+        assertTrue(last.isUsed());
     }
 
     @Test void rejectsPhoneWhileLocked() {
@@ -74,6 +96,7 @@ class AuthServiceRequestCodeTest {
             () -> svc.requestCode(new RequestCodeRequest(PHONE)));
         assertEquals("MAX_ATTEMPTS_EXCEEDED", ex.getErrorCode());
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, ex.getHttpStatus());
+        assertTrue(ex.getRetryAfterSeconds() >= 119 && ex.getRetryAfterSeconds() <= 120);
     }
 
     @Test void allowsNewCodeAfterLockExpired() {

@@ -94,6 +94,7 @@ class GroupHistoryServiceTest {
     }
 
     @Test void memberSeesOnlyOwnEvents() {
+        AuthContext.set(new AuthContext.UserContext(9L, "USER"));
         activeGroup(42L);
         when(memberRepo.findByGroupIdAndUserIdAndStatus(5L, 9L, MemberStatus.ACTIVE))
             .thenReturn(Optional.of(new ru.tmobile.backend.groups.entity.GroupMemberEntity()));

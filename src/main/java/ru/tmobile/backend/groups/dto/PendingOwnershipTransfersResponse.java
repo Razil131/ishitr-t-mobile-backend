@@ -1,11 +1,13 @@
 package ru.tmobile.backend.groups.dto;
 
+import java.util.List;
+
 import com.fasterxml.jackson.annotation.JsonProperty;
 
-public record TransferPendingResponse (
+public record PendingOwnershipTransfersResponse(
     @JsonProperty("group_id")
     Long groupId,
 
-    @JsonProperty("transfer")
-    TransferPendingInfo transfer
+    @JsonProperty("transfers")
+    List<OwnershipTransferInfo> transfers
 ) {}

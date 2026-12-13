@@ -26,9 +26,9 @@ public record GroupDetailResponse (
     
     @JsonProperty("member_count")
     Integer memberCount,
-    
+
     @JsonProperty("transfer_pending")
-    TransferPendingInfo transferPending,
+    OwnershipTransferInfo transferPending,
     
     @JsonProperty("members")
     List<GroupMemberDetail> members,

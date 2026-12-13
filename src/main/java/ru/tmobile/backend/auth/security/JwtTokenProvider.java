@@ -41,6 +41,7 @@ public class JwtTokenProvider {
         Instant expiresAt = now.plus(properties.getAccessTokenTtl());
 
         return Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(userId.toString())
                 .claim("user_id", userId)
                 .claim("role", role)

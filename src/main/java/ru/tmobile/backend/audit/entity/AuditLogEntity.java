@@ -44,12 +44,12 @@ public class AuditLogEntity {
 
 
     public enum ActionType {
-        TRANSFER_OWNERSHIP,
         GROUP_CREATED,
         MEMBER_ADDED,
         MEMBER_EXCLUDED,
         MEMBER_LEFT,
         LIMIT_CHANGED,
+        PACKAGE_CHANGED,
         OWNERSHIP_TRANSFERRED,
         GROUP_DISBANDED
     }

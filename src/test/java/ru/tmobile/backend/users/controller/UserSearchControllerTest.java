@@ -19,6 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import ru.tmobile.backend.auth.security.AuthContext;
+import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.exception.GlobalExceptionHandler;
 import ru.tmobile.backend.groups.dto.Contact;
@@ -33,7 +34,7 @@ class UserSearchControllerTest {
     void setUp() {
         userSearchService = mock(UserSearchService.class);
         mockMvc = MockMvcBuilders.standaloneSetup(new UserSearchController(userSearchService))
-            .setControllerAdvice(new GlobalExceptionHandler())
+            .setControllerAdvice(new GlobalExceptionHandler(new VirtualClockService()))
             .build();
     }
 
@@ -100,7 +101,7 @@ class UserSearchControllerTest {
 
         mockMvc.perform(get("/api/v1/users/search").param("phone", "+79"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.error.code").value("PHONE_TOO_SHORT"));
+            .andExpect(jsonPath("$.error_code").value("PHONE_TOO_SHORT"));
     }
 
     @Test
@@ -111,6 +112,6 @@ class UserSearchControllerTest {
 
         mockMvc.perform(get("/api/v1/users/search").param("phone", "abc"))
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.error.code").value("INVALID_PHONE_FORMAT"));
+            .andExpect(jsonPath("$.error_code").value("INVALID_PHONE_FORMAT"));
     }
 }

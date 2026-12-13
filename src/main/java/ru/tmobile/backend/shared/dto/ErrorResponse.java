@@ -1,26 +1,35 @@
 package ru.tmobile.backend.shared.dto;
 
+import java.time.Clock;
+import java.time.OffsetDateTime;
 import java.util.Map;
+import java.util.UUID;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ErrorResponse(
-    ErrorDetail error
+    String error_code,
+    String message,
+    OffsetDateTime timestamp,
+    String trace_id,
+    Map<String, Object> details
 ) {
-    @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record ErrorDetail(
-        String code,
-        String message,
-        Map<String, Object> details,
-        String trace_id
-    ) {}
-
-    public static ErrorResponse of(String code, String message) {
-        return new ErrorResponse(new ErrorDetail(code, message, null, null));
+    public static ErrorResponse of(String errorCode, String message) {
+        return of(Clock.systemUTC(), errorCode, message, null);
     }
 
-    public static ErrorResponse of(String code, String message, Map<String, Object> details, String traceId) {
-        return new ErrorResponse(new ErrorDetail(code, message, details, traceId));
+    public static ErrorResponse of(String errorCode, String message, Map<String, Object> details, String traceId) {
+        return new ErrorResponse(errorCode, message, OffsetDateTime.now(Clock.systemUTC()),
+            traceId != null ? traceId : UUID.randomUUID().toString(), details);
+    }
+
+    public static ErrorResponse of(Clock clock, String errorCode, String message) {
+        return of(clock, errorCode, message, null);
+    }
+
+    public static ErrorResponse of(Clock clock, String errorCode, String message, Map<String, Object> details) {
+        return new ErrorResponse(errorCode, message, OffsetDateTime.now(clock),
+            UUID.randomUUID().toString(), details);
     }
 }

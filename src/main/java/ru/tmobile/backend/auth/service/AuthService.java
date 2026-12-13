@@ -48,6 +48,7 @@ public class AuthService {
     private final AuthCodeRepository authCodeRepository;
     private final UserSessionRepository userSessionRepository;
     private final JwtTokenProvider tokenProvider;
+    private final AuthCodeAttemptService attemptService;
 
     @Transactional
     public RequestCodeResponse requestCode(RequestCodeRequest request) {
@@ -70,10 +71,12 @@ public class AuthService {
         if (lastCode.isPresent()) {
             AuthCodeEntity code = lastCode.get();
             if (code.getBlockedUntil() != null && code.getBlockedUntil().isAfter(now)) {
+                long retryAfter = Math.max(1, Duration.between(now, code.getBlockedUntil()).getSeconds());
                 throw new BusinessRuleViolationException(
                         "MAX_ATTEMPTS_EXCEEDED",
                         "Phone number is blocked due to too many failed attempts",
-                        HttpStatus.TOO_MANY_REQUESTS);
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        (int) retryAfter);
             }
         }
 
@@ -84,13 +87,13 @@ public class AuthService {
                         code.getRequestedAt(), now).getSeconds();
                 if (secondsSinceLastRequest < COOLDOWN_SECONDS
                         && code.getExpiresAt().isAfter(now)) {
-                    log.debug("Cooldown active, reusing existing code for user={}", user.getId());
-                    return new RequestCodeResponse(
-                            code.getSessionId(),
-                            code.getCode(),
-                            CODE_TTL_SECONDS,
-                            (int)(COOLDOWN_SECONDS - secondsSinceLastRequest),
-                            code.getExpiresAt());
+                    long retryAfter = Math.max(1, COOLDOWN_SECONDS - secondsSinceLastRequest);
+                    log.debug("Cooldown active for user={}, retry in {}s", user.getId(), retryAfter);
+                    throw new BusinessRuleViolationException(
+                            "COOLDOWN_ACTIVE",
+                            "Verification code was requested too recently",
+                            HttpStatus.TOO_MANY_REQUESTS,
+                            (int) retryAfter);
                 }
             }
         }
@@ -145,10 +148,12 @@ public class AuthService {
         }
 
         if (authCode.getBlockedUntil() != null && authCode.getBlockedUntil().isAfter(now)) {
+            long retryAfter = Math.max(1, Duration.between(now, authCode.getBlockedUntil()).getSeconds());
             throw new BusinessRuleViolationException(
                     "MAX_ATTEMPTS_EXCEEDED",
                     "Phone number is blocked due to too many failed attempts",
-                    HttpStatus.TOO_MANY_REQUESTS);
+                    HttpStatus.TOO_MANY_REQUESTS,
+                    (int) retryAfter);
         }
 
         if (authCode.getExpiresAt().isBefore(now)) {
@@ -159,18 +164,16 @@ public class AuthService {
         }
 
         if (!authCode.getCode().equals(code)) {
-            authCode.setAttemptsCount(authCode.getAttemptsCount() + 1);
+            AuthCodeEntity updated = attemptService.registerFailedAttempt(sessionId, MAX_ATTEMPTS, LOCKOUT_SECONDS);
 
-            if (authCode.getAttemptsCount() >= MAX_ATTEMPTS) {
-                authCode.setBlockedUntil(now.plusSeconds(LOCKOUT_SECONDS));
-                authCodeRepository.save(authCode);
+            if (updated.getAttemptsCount() >= MAX_ATTEMPTS) {
                 throw new BusinessRuleViolationException(
                         "MAX_ATTEMPTS_EXCEEDED",
                         "Too many failed attempts. Phone number blocked for 5 minutes",
-                        HttpStatus.TOO_MANY_REQUESTS);
+                        HttpStatus.TOO_MANY_REQUESTS,
+                        LOCKOUT_SECONDS);
             }
 
-            authCodeRepository.save(authCode);
             throw new BusinessRuleViolationException(
                     "INVALID_CODE",
                     "Invalid verification code",
@@ -243,16 +246,25 @@ public class AuthService {
     }
 
     @Transactional
-    public void logout(LogoutRequest request) {
+    public void logout(LogoutRequest request, String accessToken) {
+        OffsetDateTime now = OffsetDateTime.now(ZoneOffset.UTC);
         String refreshToken = request.refresh_token();
-        Optional<UserSessionEntity> session = userSessionRepository
-                .findByRefreshTokenAndRevokedAtIsNull(refreshToken);
 
-        session.ifPresent(s -> {
-            s.setRevokedAt(OffsetDateTime.now(ZoneOffset.UTC));
-            userSessionRepository.save(s);
-            log.info("Revoked session for user={}", s.getUserId());
-        });
+        userSessionRepository.findByRefreshTokenAndRevokedAtIsNull(refreshToken)
+                .ifPresent(s -> {
+                    s.setRevokedAt(now);
+                    userSessionRepository.save(s);
+                    log.info("Revoked session by refresh token for user={}", s.getUserId());
+                });
+
+        if (accessToken != null && !accessToken.isBlank()) {
+            userSessionRepository.findByAccessTokenAndRevokedAtIsNull(accessToken)
+                    .ifPresent(s -> {
+                        s.setRevokedAt(now);
+                        userSessionRepository.save(s);
+                        log.info("Revoked session by access token for user={}", s.getUserId());
+                    });
+        }
     }
 
     private TokenPair generateTokenPair(Long userId) {

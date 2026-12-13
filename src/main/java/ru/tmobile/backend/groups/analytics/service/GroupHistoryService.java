@@ -53,11 +53,12 @@ public class GroupHistoryService {
 
         if (group.getStatus() != GroupStatus.ACTIVE) {
             throw new BusinessRuleViolationException(
-                "GROUP_DISBANDED", "Group is disbanded", HttpStatus.CONFLICT);
+                "GROUP_NOT_FOUND", "Group not found: " + groupId, HttpStatus.NOT_FOUND);
         }
 
         boolean isAdmin = "ADMIN".equals(AuthContext.getRole());
         boolean isOwner = group.getOwnerId().equals(callerId);
+        boolean mobileFiltering = "USER".equalsIgnoreCase(AuthContext.getRole());
         if (!isAdmin && !isOwner) {
             boolean isMember = memberRepository
                 .findByGroupIdAndUserIdAndStatus(groupId, callerId, MemberStatus.ACTIVE)
@@ -70,7 +71,7 @@ public class GroupHistoryService {
         PageRequest page = PageRequest.of(offset / limit, limit);
         List<AuditLogEntity> rows;
         long total;
-        if (isAdmin || isOwner) {
+        if (!mobileFiltering || isOwner) {
             rows = auditRepository.findByGroupIdOrderByCreatedAtDesc(groupId, page);
             total = auditRepository.countByGroupId(groupId);
         } else {

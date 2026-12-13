@@ -175,6 +175,75 @@ class BillingPeriodServiceTest {
     }
 
     @Test
+    void ensureCurrentPeriod_keepsAlreadyActiveSubscription() {
+        OffsetDateTime now = OffsetDateTime.parse("2026-12-01T12:00:00Z");
+        when(subscriptionRepository.findActiveByGroupId(1L, now))
+            .thenReturn(Optional.of(novSub));
+
+        service.ensureCurrentPeriod(1L, now);
+
+        verify(subscriptionRepository, never()).findLatestByGroupId(anyLong());
+        verify(subscriptionRepository, never()).save(any());
+    }
+
+    @Test
+    void ensureCurrentPeriod_rollsOverExpiredSubscription() {
+        OffsetDateTime now = OffsetDateTime.parse("2026-12-01T12:00:00Z");
+        when(subscriptionRepository.findActiveByGroupId(1L, now))
+            .thenReturn(Optional.empty());
+        when(subscriptionRepository.findLatestByGroupId(1L))
+            .thenReturn(Optional.of(novSub));
+        when(familyGroupRepository.findById(1L)).thenReturn(Optional.of(group));
+        when(subscriptionRepository.findByGroupIdAndPeriodStart(eq(1L), any()))
+            .thenReturn(Optional.empty());
+        when(archiveRepository.findByGroupIdAndPeriodId(1L, 11L))
+            .thenReturn(Optional.empty());
+        when(dailyUsageStatRepository.findByGroupIdAndPeriodIdAndDateBetween(
+            eq(1L), eq(11L), any(), any())).thenReturn(List.of());
+        when(balanceRepository.findByGroupIdAndPeriodId(1L, 12L))
+            .thenReturn(Optional.empty());
+        when(packageRepository.findById(10L)).thenReturn(Optional.of(pkg));
+
+        service.ensureCurrentPeriod(1L, now);
+
+        verify(subscriptionRepository).save(any(GroupSubscriptionEntity.class));
+        verify(balanceRepository).save(any(GroupPackageBalanceEntity.class));
+    }
+
+    @Test
+    void ensureCurrentPeriod_createsInitialSubscriptionWhenMissing() {
+        OffsetDateTime now = OffsetDateTime.parse("2026-12-01T12:00:00Z");
+        when(subscriptionRepository.findActiveByGroupId(1L, now))
+            .thenReturn(Optional.empty());
+        when(subscriptionRepository.findLatestByGroupId(1L))
+            .thenReturn(Optional.empty());
+        when(packageRepository.findAll()).thenReturn(List.of(pkg));
+        when(packageRepository.findById(10L)).thenReturn(Optional.of(pkg));
+        when(balanceRepository.findByGroupIdAndPeriodId(1L, 12L))
+            .thenReturn(Optional.empty());
+
+        service.ensureCurrentPeriod(1L, now);
+
+        ArgumentCaptor<GroupSubscriptionEntity> subCaptor =
+            ArgumentCaptor.forClass(GroupSubscriptionEntity.class);
+        verify(subscriptionRepository).save(subCaptor.capture());
+        GroupSubscriptionEntity saved = subCaptor.getValue();
+        assertEquals(1L, saved.getGroupId());
+        assertEquals(10L, saved.getPackageId());
+        assertEquals(2026, saved.getPeriodStart().getYear());
+        assertEquals(12, saved.getPeriodStart().getMonthValue());
+        assertEquals(1, saved.getPeriodStart().getDayOfMonth());
+        assertEquals(31, saved.getPeriodEnd().getDayOfMonth());
+
+        ArgumentCaptor<GroupPackageBalanceEntity> balCaptor =
+            ArgumentCaptor.forClass(GroupPackageBalanceEntity.class);
+        verify(balanceRepository).save(balCaptor.capture());
+        assertEquals(12L, balCaptor.getValue().getPeriodId());
+        assertEquals(50.0, balCaptor.getValue().getRemainingTraffic());
+        assertEquals(600L, balCaptor.getValue().getRemainingMinutes());
+    }
+
+    @Test
     void archiveStats_aggregatesDailyUsage() {
         when(familyGroupRepository.findById(1L)).thenReturn(Optional.of(group));
         when(subscriptionRepository.findByGroupIdAndPeriodStart(eq(1L), any()))

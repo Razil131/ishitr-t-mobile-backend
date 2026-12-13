@@ -1,8 +1,16 @@
 package ru.tmobile.backend.auth.service;
 
-import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.*;
-import static org.mockito.Mockito.*;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -20,13 +28,13 @@ import org.springframework.http.HttpStatus;
 import ru.tmobile.backend.auth.dto.VerifyCodeRequest;
 import ru.tmobile.backend.auth.dto.VerifyCodeResponse;
 import ru.tmobile.backend.auth.entity.AuthCodeEntity;
-import ru.tmobile.backend.users.entity.UserEntity;
 import ru.tmobile.backend.auth.entity.UserSessionEntity;
-import ru.tmobile.backend.exception.BusinessRuleViolationException;
 import ru.tmobile.backend.auth.repository.AuthCodeRepository;
-import ru.tmobile.backend.users.repository.UserRepository;
 import ru.tmobile.backend.auth.repository.UserSessionRepository;
 import ru.tmobile.backend.auth.security.JwtTokenProvider;
+import ru.tmobile.backend.exception.BusinessRuleViolationException;
+import ru.tmobile.backend.users.entity.UserEntity;
+import ru.tmobile.backend.users.repository.UserRepository;
 @ExtendWith(MockitoExtension.class)
 class AuthServiceVerifyCodeTest {
     static final String PHONE = "+79991234567";
@@ -40,7 +48,7 @@ class AuthServiceVerifyCodeTest {
     OffsetDateTime now;
 
     @BeforeEach void up() {
-        svc = new AuthService(users, codes, sessions, jwt);
+        svc = new AuthService(users, codes, sessions, jwt, new AuthCodeAttemptService(codes));
         now = OffsetDateTime.now(ZoneOffset.UTC);
     }
 
@@ -84,6 +92,7 @@ class AuthServiceVerifyCodeTest {
             () -> svc.verifyCode(new VerifyCodeRequest(SID, "0000")));
         assertEquals("MAX_ATTEMPTS_EXCEEDED", ex.getErrorCode());
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, ex.getHttpStatus());
+        assertTrue(ex.getRetryAfterSeconds() >= 59 && ex.getRetryAfterSeconds() <= 60);
     }
 
     @Test void rejectsExpiredCode() {
@@ -97,9 +106,12 @@ class AuthServiceVerifyCodeTest {
     @Test void incrementsAttemptsForWrongCode() {
         AuthCodeEntity wrong = c(SID, 1L, now.plusSeconds(60), 1);
         when(codes.findBySessionId(SID)).thenReturn(Optional.of(wrong));
+        when(codes.save(any(AuthCodeEntity.class))).thenAnswer(i -> i.getArgument(0));
         BusinessRuleViolationException ex = assertThrows(BusinessRuleViolationException.class,
             () -> svc.verifyCode(new VerifyCodeRequest(SID, "9999")));
         assertEquals("INVALID_CODE", ex.getErrorCode());
+        assertEquals(HttpStatus.BAD_REQUEST, ex.getHttpStatus());
+        assertNull(ex.getRetryAfterSeconds());
         assertEquals(2, wrong.getAttemptsCount());
         assertNull(wrong.getBlockedUntil());
         verify(codes).save(wrong);
@@ -108,10 +120,12 @@ class AuthServiceVerifyCodeTest {
     @Test void locksAfterThirdFailedAttempt() {
         AuthCodeEntity thirdFail = c(SID, 1L, now.plusSeconds(60), 2);
         when(codes.findBySessionId(SID)).thenReturn(Optional.of(thirdFail));
+        when(codes.save(any(AuthCodeEntity.class))).thenAnswer(i -> i.getArgument(0));
         BusinessRuleViolationException ex = assertThrows(BusinessRuleViolationException.class,
             () -> svc.verifyCode(new VerifyCodeRequest(SID, "9999")));
         assertEquals("MAX_ATTEMPTS_EXCEEDED", ex.getErrorCode());
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, ex.getHttpStatus());
+        assertEquals(300, ex.getRetryAfterSeconds());
         assertEquals(3, thirdFail.getAttemptsCount());
         assertNotNull(thirdFail.getBlockedUntil());
         assertTrue(thirdFail.getBlockedUntil().isAfter(now.plusSeconds(299)));

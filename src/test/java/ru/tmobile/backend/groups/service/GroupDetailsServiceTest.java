@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Instant;
@@ -13,15 +14,18 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 
+import ru.tmobile.backend.auth.security.AuthContext;
 import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.consumption.entity.UserUsageEntity;
 import ru.tmobile.backend.consumption.entity.enums.ResourceType;
 import ru.tmobile.backend.consumption.repository.UserUsageRepository;
 import ru.tmobile.backend.exception.BusinessRuleViolationException;
+import ru.tmobile.backend.groups.billing.service.BillingPeriodService;
 import ru.tmobile.backend.groups.dto.GroupDetailResponse;
 import ru.tmobile.backend.groups.dto.GroupLimitsResponse;
 import ru.tmobile.backend.groups.dto.GroupMemberDetail;
@@ -35,6 +39,7 @@ import ru.tmobile.backend.groups.entity.GroupSubscriptionEntity;
 import ru.tmobile.backend.groups.entity.UserLimitEntity;
 import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
+import ru.tmobile.backend.groups.repository.OwnershipTransferRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
 import ru.tmobile.backend.tariffs.entity.ServicePackageEntity;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
@@ -48,6 +53,8 @@ class GroupDetailsServiceTest {
     UserUsageRepository userUsageRepository;
     GroupSubscriptionRepository groupSubscriptionRepository;
     ServicePackageRepository servicePackageRepository;
+    OwnershipTransferRepository ownershipTransferRepository;
+    BillingPeriodService billingPeriodService;
     VirtualClockService virtualClockService;
     GroupDetailsService service;
 
@@ -58,11 +65,18 @@ class GroupDetailsServiceTest {
         userUsageRepository = mock(UserUsageRepository.class);
         groupSubscriptionRepository = mock(GroupSubscriptionRepository.class);
         servicePackageRepository = mock(ServicePackageRepository.class);
+        ownershipTransferRepository = mock(OwnershipTransferRepository.class);
+        billingPeriodService = mock(BillingPeriodService.class);
         virtualClockService = mock(VirtualClockService.class);
         when(virtualClockService.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         service = new GroupDetailsService(
             memberRepository, userRepository, userLimitRepository, userUsageRepository,
-            groupSubscriptionRepository, servicePackageRepository, virtualClockService);
+            groupSubscriptionRepository, servicePackageRepository, ownershipTransferRepository,
+            billingPeriodService, virtualClockService);
+    }
+
+    @AfterEach void tearDown() {
+        AuthContext.clear();
     }
 
     private FamilyGroupEntity group() {
@@ -141,7 +155,7 @@ class GroupDetailsServiceTest {
     @Test void buildsGroupDetailWithMembersLimitsAndPackage() {
         when(virtualClockService.instant()).thenReturn(
             OffsetDateTime.of(2026, 1, 15, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
-        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
+        when(memberRepository.findByGroupId(10L))
             .thenReturn(List.of(
                 member(1L, MemberRole.OWNER, MemberStatus.ACTIVE),
                 member(2L, MemberRole.MEMBER, MemberStatus.ACTIVE)));
@@ -198,23 +212,25 @@ class GroupDetailsServiceTest {
         assertThat(fullLimit.limitValue()).isEqualTo(50d);
     }
 
-    @Test void mapsLeaveStatusAndSkipsMissingPackage() {
+    @Test void mapsLeaveStatusAndBuildsPackage() {
         when(virtualClockService.instant()).thenReturn(Instant.parse("2026-04-10T00:00:00Z"));
-        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
+        when(memberRepository.findByGroupId(10L))
             .thenReturn(List.of(member(3L, MemberRole.MEMBER, MemberStatus.LEAVE)));
         when(userRepository.findByIdIn(List.of(3L))).thenReturn(List.of());
         when(userLimitRepository.findAllByGroupId(10L)).thenReturn(List.of());
         when(userUsageRepository.findAllByGroupIdAndPeriodId(10L, 4L)).thenReturn(List.of());
-        when(groupSubscriptionRepository.findActiveByGroupId(eq(10L), any())).thenReturn(Optional.empty());
+        stubPackage(50d, 1000L);
 
         GroupDetailResponse result = service.toDetailResponse(group());
 
-        assertThat(result.packageInfo()).isNull();
+        verify(billingPeriodService).ensureCurrentPeriod(eq(10L), any());
+        assertThat(result.packageInfo()).isNotNull();
+        assertThat(result.packageInfo().packageId()).isEqualTo(100L);
         assertThat(result.members()).hasSize(1);
         assertThat(result.members().get(0).status()).isEqualTo("LEFT");
         assertThat(result.members().get(0).phoneNumber()).isNull();
         assertThat(result.members().get(0).name()).isNull();
-        assertThat(findLimit(result.members().get(0), ResourceType.TRAFFIC).limitValue()).isEqualTo(0d);
+        assertThat(findLimit(result.members().get(0), ResourceType.TRAFFIC).limitValue()).isEqualTo(50d);
     }
 
     @Test void toLimitResponseOwnerSeesAllActiveMembers() {
@@ -258,6 +274,7 @@ class GroupDetailsServiceTest {
     }
 
     @Test void toLimitResponseMemberSeesOnlySelf() {
+        AuthContext.set(new AuthContext.UserContext(2L, "USER"));
         when(virtualClockService.instant()).thenReturn(
             OffsetDateTime.of(2026, 1, 15, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
         when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
@@ -285,6 +302,7 @@ class GroupDetailsServiceTest {
     }
 
     @Test void toLimitResponseThrowsForbiddenForNonMember() {
+        AuthContext.set(new AuthContext.UserContext(99L, "USER"));
         when(virtualClockService.instant()).thenReturn(
             OffsetDateTime.of(2026, 1, 15, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
         when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))

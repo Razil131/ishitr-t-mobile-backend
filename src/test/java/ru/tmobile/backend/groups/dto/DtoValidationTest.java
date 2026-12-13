@@ -3,7 +3,6 @@ package ru.tmobile.backend.groups.dto;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
@@ -89,31 +88,17 @@ class DtoValidationTest {
         assertTrue(validator.validate(new LogoutRequest("token")).isEmpty());
     }
 
-    @Test void familyGroupCreateAccepts1to3Members() {
-        assertTrue(validator.validate(new FamilyGroupCreateRequest(1L, List.of(2L))).isEmpty());
-        assertTrue(validator.validate(new FamilyGroupCreateRequest(1L, List.of(2L,3L,4L))).isEmpty());
-    }
-
-    @Test void familyGroupCreateRejectsEmptyMembers() {
-        assertFalse(validator.validate(new FamilyGroupCreateRequest(1L, List.of())).isEmpty());
-    }
-
-    @Test void familyGroupCreateRejectsMoreThan3Members() {
-        assertFalse(validator.validate(new FamilyGroupCreateRequest(1L, List.of(2L,3L,4L,5L))).isEmpty());
-    }
-
-    @Test void familyGroupCreateRejectsNullOwner() {
-        assertFalse(validator.validate(new FamilyGroupCreateRequest(null, List.of(2L))).isEmpty());
-    }
-
-    @Test void addMemberRequiresUserId() {
-        assertFalse(validator.validate(new AddMemberRequest(null)).isEmpty());
-        assertTrue(validator.validate(new AddMemberRequest(5L)).isEmpty());
-    }
-
     @Test void transferOwnershipRequiresNewOwnerId() {
         assertFalse(validator.validate(new TransferOwnershipRequest(null)).isEmpty());
         assertTrue(validator.validate(new TransferOwnershipRequest(5L)).isEmpty());
+    }
+
+    @Test void subscriptionChangeRequiresPackageId() {
+        Set<ConstraintViolation<SubscriptionChangeRequest>> violations =
+            validator.validate(new SubscriptionChangeRequest(null));
+        assertFalse(violations.isEmpty());
+        assertTrue(fields(violations).contains("packageId"));
+        assertTrue(validator.validate(new SubscriptionChangeRequest(200L)).isEmpty());
     }
 
     @Test void updateUserAcceptsValidName() {

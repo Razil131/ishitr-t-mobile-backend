@@ -10,6 +10,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 
 import lombok.RequiredArgsConstructor;
+import ru.tmobile.backend.auth.security.AuthContext;
 import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.consumption.entity.UserUsageEntity;
 import ru.tmobile.backend.consumption.entity.enums.ResourceType;
@@ -20,14 +21,17 @@ import ru.tmobile.backend.groups.dto.GroupDetailResponse;
 import ru.tmobile.backend.groups.dto.GroupLimitsResponse;
 import ru.tmobile.backend.groups.dto.GroupMemberDetail;
 import ru.tmobile.backend.groups.dto.MemberLimits;
+import ru.tmobile.backend.groups.dto.OwnershipTransferInfo;
 import ru.tmobile.backend.groups.dto.PackageInfo;
 import ru.tmobile.backend.groups.dto.UserLimitDetail;
 import ru.tmobile.backend.groups.entity.FamilyGroupEntity;
 import ru.tmobile.backend.groups.entity.GroupMemberEntity;
 import ru.tmobile.backend.groups.entity.GroupMemberEntity.MemberStatus;
+import ru.tmobile.backend.groups.entity.OwnershipTransferEntity.TransferStatus;
 import ru.tmobile.backend.groups.entity.UserLimitEntity;
 import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
+import ru.tmobile.backend.groups.repository.OwnershipTransferRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 import ru.tmobile.backend.users.entity.UserEntity;
@@ -42,16 +46,21 @@ public class GroupDetailsService {
     private final UserUsageRepository userUsageRepository;
     private final GroupSubscriptionRepository groupSubscriptionRepository;
     private final ServicePackageRepository servicePackageRepository;
+    private final OwnershipTransferRepository ownershipTransferRepository;
+    private final BillingPeriodService billingPeriodService;
     private final VirtualClockService virtualClockService;
 
     public GroupLimitsResponse toLimitResponse(FamilyGroupEntity group, Long callerId) {
         ZoneId zone = virtualClockService.getZone();
         OffsetDateTime now = virtualClockService.instant().atZone(zone).toOffsetDateTime();
         long period = BillingPeriodService.periodId(now, zone);
+        billingPeriodService.ensureCurrentPeriod(group.getId(), now);
 
         boolean isOwner = group.getOwnerId().equals(callerId);
+        boolean roleFiltering = "USER".equalsIgnoreCase(AuthContext.getRole());
         List<GroupMemberEntity> members = memberRepository.findByGroupIdAndStatus(group.getId(), MemberStatus.ACTIVE)
-            .stream().filter(m -> isOwner || m.getUserId().equals(callerId))
+            .stream()
+            .filter(m -> !roleFiltering || isOwner || m.getUserId().equals(callerId))
             .toList();
 
         if (members.isEmpty()) {
@@ -98,11 +107,11 @@ public class GroupDetailsService {
         ZoneId zone = virtualClockService.getZone();
         OffsetDateTime now = virtualClockService.instant().atZone(zone).toOffsetDateTime();
         long periodId = BillingPeriodService.periodId(now, zone);
+        billingPeriodService.ensureCurrentPeriod(group.getId(), now);
 
-        List<GroupMemberEntity> activeMembers =
-            memberRepository.findByGroupIdAndStatus(group.getId(), GroupMemberEntity.MemberStatus.ACTIVE);
+        List<GroupMemberEntity> allMembers = memberRepository.findByGroupId(group.getId());
         Map<Long, UserEntity> users = userRepository
-            .findByIdIn(activeMembers.stream().map(GroupMemberEntity::getUserId).toList())
+            .findByIdIn(allMembers.stream().map(GroupMemberEntity::getUserId).toList())
             .stream()
             .collect(Collectors.toMap(UserEntity::getId, u -> u));
 
@@ -121,18 +130,27 @@ public class GroupDetailsService {
         double totalTraffic = pkg != null ? pkg.totalTrafficGb() : 0d;
         double totalMinutes = pkg != null ? pkg.totalMinutes().doubleValue() : 0d;
 
-        List<GroupMemberDetail> members = activeMembers.stream()
+        List<GroupMemberDetail> members = allMembers.stream()
             .map(m -> toMemberDetail(m, users.get(m.getUserId()), limitsByKey, usedByKey, totalTraffic, totalMinutes))
             .toList();
 
+        long activeCount = allMembers.stream()
+            .filter(m -> m.getStatus() == GroupMemberEntity.MemberStatus.ACTIVE)
+            .count();
+        OwnershipTransferInfo transferPending = ownershipTransferRepository
+            .findByGroupIdAndStatus(group.getId(), TransferStatus.PENDING)
+            .filter(t -> t.getExpiresAt().isAfter(now))
+            .map(OwnershipTransferInfo::from)
+            .orElse(null);
+
         return new GroupDetailResponse(
             group.getId(),
-            null,
+            group.getName(),
             group.getOwnerId(),
             group.getStatus(),
             group.getCreatedAt(),
-            members.size(),
-            null,
+            (int) activeCount,
+            transferPending,
             members,
             pkg
         );
@@ -158,7 +176,7 @@ public class GroupDetailsService {
             member.getRole().name(),
             status,
             member.getJoinedAt(),
-            null,
+            member.getLeftAt(),
             limits);
     }
 

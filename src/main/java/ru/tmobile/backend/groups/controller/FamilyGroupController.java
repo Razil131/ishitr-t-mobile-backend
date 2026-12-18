@@ -310,6 +310,7 @@ public class FamilyGroupController {
         int membersCount = memberRepository.findByGroupIdAndStatus(group.getId(), MemberStatus.ACTIVE).size();
         return new FamilyGroupResponse(
             group.getId(),
+            group.getName(),
             group.getOwnerId(),
             group.getStatus(),
             group.getCreatedAt(),

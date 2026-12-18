@@ -106,11 +106,12 @@ public class UserController {
             .max(Comparator.comparing(GroupMemberEntity::getId))
             .orElse(null);
         if (membership == null) {
-            return new UserResponse(user.getId(), user.getPhoneNumber(), null, null, null);
+            return new UserResponse(user.getId(), user.getPhoneNumber(), user.getName(), null, null, null);
         }
         return new UserResponse(
             user.getId(),
             user.getPhoneNumber(),
+            user.getName(),
             membership.getGroupId(),
             membership.getRole().name(),
             membership.getStatus().name()

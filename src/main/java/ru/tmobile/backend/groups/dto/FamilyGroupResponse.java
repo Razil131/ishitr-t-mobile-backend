@@ -9,6 +9,9 @@ public record FamilyGroupResponse(
     @JsonProperty("group_id")
     Long groupId,
 
+    @JsonProperty("name")
+    String name,
+
     @JsonProperty("owner_id") 
     Long ownerId,
 

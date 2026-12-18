@@ -11,6 +11,9 @@ public record UserResponse(
     @JsonProperty("phone_number")
     String phoneNumber,
 
+    @JsonProperty("name")
+    String name,
+
     @JsonProperty("group_id")
     Long groupId,
 

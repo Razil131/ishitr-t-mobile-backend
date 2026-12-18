@@ -119,10 +119,12 @@ class UserControllerTest {
             .andExpect(status().isOk())
             .andExpect(jsonPath("$[0].user_id").value(1))
             .andExpect(jsonPath("$[0].phone_number").value("+79990000001"))
+            .andExpect(jsonPath("$[0].name").value("Иван Иванов"))
             .andExpect(jsonPath("$[0].group_id").value(10))
             .andExpect(jsonPath("$[0].role").value("OWNER"))
             .andExpect(jsonPath("$[0].status").value("ACTIVE"))
             .andExpect(jsonPath("$[1].user_id").value(2))
+            .andExpect(jsonPath("$[1].name").value("Пётр Петров"))
             .andExpect(jsonPath("$[1].group_id").doesNotExist())
             .andExpect(jsonPath("$[1].role").doesNotExist());
     }

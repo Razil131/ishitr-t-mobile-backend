@@ -142,6 +142,7 @@ class FamilyGroupControllerTest {
 
     @Test void listGroupsReturnsSummaryForAllGroups() throws Exception {
         FamilyGroupEntity g = grp(5L, 1L);
+        g.setName("Семья Ивановых");
         when(groupRepository.findAll()).thenReturn(List.of(g));
         when(memberRepository.findByGroupIdAndStatus(5L, MemberStatus.ACTIVE))
             .thenReturn(List.of(membership(5L, 1L), membership(5L, 2L)));
@@ -149,11 +150,11 @@ class FamilyGroupControllerTest {
         mockMvc.perform(get("/api/v1/groups"))
             .andExpect(status().isOk())
             .andExpect(jsonPath("$[0].group_id").value(5))
+            .andExpect(jsonPath("$[0].name").value("Семья Ивановых"))
             .andExpect(jsonPath("$[0].owner_id").value(1))
             .andExpect(jsonPath("$[0].members_count").value(2))
             .andExpect(jsonPath("$[0].status").value("ACTIVE"))
-            .andExpect(jsonPath("$[0].owner_name").doesNotExist())
-            .andExpect(jsonPath("$[0].name").doesNotExist());
+            .andExpect(jsonPath("$[0].owner_name").doesNotExist());
     }
 
     @Test void getGroupReturnsActiveGroupDetails() throws Exception {

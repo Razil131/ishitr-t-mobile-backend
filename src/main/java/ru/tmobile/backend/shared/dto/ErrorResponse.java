@@ -29,7 +29,17 @@ public record ErrorResponse(
     }
 
     public static ErrorResponse of(Clock clock, String errorCode, String message, Map<String, Object> details) {
+        return of(clock, errorCode, message, details, null);
+    }
+
+    public static ErrorResponse of(
+        Clock clock,
+        String errorCode,
+        String message,
+        Map<String, Object> details,
+        String traceId
+    ) {
         return new ErrorResponse(errorCode, message, OffsetDateTime.now(clock),
-            UUID.randomUUID().toString(), details);
+            traceId != null ? traceId : UUID.randomUUID().toString(), details);
     }
 }

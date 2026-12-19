@@ -35,6 +35,9 @@ import ru.tmobile.backend.groups.repository.FamilyGroupRepository;
 import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
+import ru.tmobile.backend.notifications.service.DomainNotificationService;
+import ru.tmobile.backend.notifications.service.NotificationThresholdService;
+import ru.tmobile.backend.shared.trace.TraceContext;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 
 @Service
@@ -48,6 +51,8 @@ public class UserLimitService {
     private final GroupMemberRepository groupMemberRepository;
     private final VirtualClockService virtualClock;
     private final GroupAuditService auditService;
+    private final NotificationThresholdService notificationThresholdService;
+    private final DomainNotificationService domainNotificationService;
 
     @Transactional
     public void createInitialLimits(Long groupId, List<GroupMemberEntity> members,
@@ -133,6 +138,13 @@ public class UserLimitService {
             "limit_value", limitValue
         );
         auditService.save(auditService.log(groupId, callerId, userId, ActionType.LIMIT_CHANGED, now, details));
+
+        notificationThresholdService.evaluateAfterLimitChange(
+                userId, groupId, type, periodId, now, TraceContext.currentTraceId());
+        if (blocked) {
+            domainNotificationService.notifyLimitExceeded(
+                    groupId, userId, type, used, limitValue, now);
+        }
 
         String status = blocked ? "BLOCKED"
             : (Double.compare(limitValue, maxAllowed) == 0 ? "NOT_SET" : "ACTIVE");
@@ -241,6 +253,13 @@ public class UserLimitService {
                 );
                 auditService.save(auditService.log(
                     groupId, callerId, userId, ActionType.LIMIT_CHANGED, now, details));
+
+                notificationThresholdService.evaluateAfterLimitChange(
+                        userId, groupId, type, periodId, now, TraceContext.currentTraceId());
+                if (blocked) {
+                    domainNotificationService.notifyLimitExceeded(
+                            groupId, userId, type, used, lv, now);
+                }
 
                 String status = blocked ? "BLOCKED" : (Double.compare(lv, max) == 0 ? "NOT_SET" : "ACTIVE");
 

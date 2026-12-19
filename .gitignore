@@ -48,4 +48,4 @@ application_local.yml
 .env
 env
 
-V3__seed_test_data.sql
+V4__seed_test_data.sql

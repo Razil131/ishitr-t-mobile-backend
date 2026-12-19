@@ -49,6 +49,7 @@ import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupPackageBalanceRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.OwnershipTransferRepository;
+import ru.tmobile.backend.notifications.service.DomainNotificationService;
 import ru.tmobile.backend.tariffs.entity.ServicePackageEntity;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 import ru.tmobile.backend.users.entity.UserEntity;
@@ -66,6 +67,7 @@ class FamilyGroupServiceTest {
     @Mock GroupSubscriptionRepository subscriptionRepo;
     @Mock ServicePackageRepository packageRepo;
     @Mock OwnershipTransferRepository transferRepo;
+    @Mock DomainNotificationService domainNotificationService;
 
     FamilyGroupService svc;
     OffsetDateTime now;
@@ -73,7 +75,7 @@ class FamilyGroupServiceTest {
     @BeforeEach
     void setUp() {
         svc = new FamilyGroupService(balanceRepo, auditService, userLimitService, clock, userRepo,
-            groupRepo, memberRepo, subscriptionRepo, packageRepo, transferRepo);
+            groupRepo, memberRepo, subscriptionRepo, packageRepo, transferRepo, domainNotificationService);
         lenient().when(clock.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         now = OffsetDateTime.of(2026, 1, 15, 12, 0, 0, 0, ZoneOffset.UTC);
     }
@@ -409,6 +411,8 @@ class FamilyGroupServiceTest {
         assertNotNull(member.getLeftAt());
         verify(userLimitService).invalidateMemberLimits(groupId, memberId);
         verify(auditService).save(any(AuditLogEntity.class));
+        verify(domainNotificationService).notifyMemberLeft(
+            eq(groupId), eq(1L), eq(memberId), any(OffsetDateTime.class));
     }
 
     @Test
@@ -448,6 +452,8 @@ class FamilyGroupServiceTest {
         assertEquals(newOwnerId, response.transfer().toUserId());
         assertEquals("PENDING", response.transfer().status());
         assertTrue(response.transfer().expiresAt().isAfter(response.transfer().createdAt()));
+        verify(domainNotificationService).notifyTransferRequested(
+            any(OwnershipTransferEntity.class), any(OffsetDateTime.class));
     }
 
     @Test
@@ -504,6 +510,8 @@ class FamilyGroupServiceTest {
         assertNotNull(transfer.getRespondedAt());
         assertEquals("ACCEPTED", result.transfer().status());
         verify(auditService).save(any(AuditLogEntity.class));
+        verify(domainNotificationService).notifyTransferAccepted(
+            eq(transfer), any(OffsetDateTime.class));
     }
 
     @Test
@@ -534,6 +542,8 @@ class FamilyGroupServiceTest {
         assertEquals(TransferStatus.DECLINED, transfer.getStatus());
         assertNotNull(transfer.getRespondedAt());
         assertEquals(ownerId, group.getOwnerId());
+        verify(domainNotificationService).notifyTransferDeclined(
+            eq(transfer), any(OffsetDateTime.class));
     }
 
     @Test
@@ -546,6 +556,8 @@ class FamilyGroupServiceTest {
 
         svc.cancelTransfer(groupId, 3L, ownerId);
         assertEquals(TransferStatus.CANCELLED, transfer.getStatus());
+        verify(domainNotificationService).notifyTransferCancelled(
+            eq(transfer), any(OffsetDateTime.class));
 
         OwnershipTransferEntity second = pendingTransfer(groupId, ownerId, 2L);
         when(transferRepo.findByIdAndGroupId(3L, groupId)).thenReturn(Optional.of(second));
@@ -595,6 +607,8 @@ class FamilyGroupServiceTest {
         assertEquals(0.0, balance.getRemainingTraffic());
         verify(userLimitService).invalidateMemberLimits(10L, 1L);
         verify(userLimitService).invalidateMemberLimits(10L, 2L);
+        verify(domainNotificationService).notifyGroupDisbanded(
+            eq(10L), eq(1L), eq(List.of(1L, 2L)), any(OffsetDateTime.class));
 
         ArgumentCaptor<AuditLogEntity> audit = ArgumentCaptor.forClass(AuditLogEntity.class);
         verify(auditService).save(audit.capture());
@@ -644,6 +658,8 @@ class FamilyGroupServiceTest {
         assertNotNull(target.getLeftAt());
         verify(userLimitService).invalidateMemberLimits(groupId, targetId);
         verify(auditService).save(any(AuditLogEntity.class));
+        verify(domainNotificationService).notifyMemberExcluded(
+            eq(groupId), eq(ownerId), eq(targetId), any(OffsetDateTime.class));
     }
 
     @Test
@@ -679,6 +695,8 @@ class FamilyGroupServiceTest {
         svc.leaveGroup(groupId, targetId);
 
         assertEquals(TransferStatus.CANCELLED, transfer.getStatus());
+        verify(domainNotificationService).notifyTransferFailed(
+            eq(transfer), eq("MEMBER_LEFT"), any(OffsetDateTime.class));
     }
 
     @Test
@@ -700,5 +718,7 @@ class FamilyGroupServiceTest {
         svc.excludeMember(groupId, targetId, ownerId);
 
         assertEquals(TransferStatus.CANCELLED, transfer.getStatus());
+        verify(domainNotificationService).notifyTransferFailed(
+            eq(transfer), eq("MEMBER_EXCLUDED"), any(OffsetDateTime.class));
     }
 }

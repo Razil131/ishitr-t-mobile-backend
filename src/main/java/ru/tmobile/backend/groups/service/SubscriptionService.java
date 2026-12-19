@@ -39,6 +39,9 @@ import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupPackageBalanceRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
+import ru.tmobile.backend.notifications.service.DomainNotificationService;
+import ru.tmobile.backend.notifications.service.NotificationThresholdService;
+import ru.tmobile.backend.shared.trace.TraceContext;
 import ru.tmobile.backend.tariffs.entity.ServicePackageEntity;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 
@@ -56,6 +59,8 @@ public class SubscriptionService {
     private final UserLimitRepository limitRepository;
     private final GroupAuditService auditService;
     private final VirtualClockService virtualClock;
+    private final NotificationThresholdService notificationThresholdService;
+    private final DomainNotificationService domainNotificationService;
 
     public SubscriptionResponse getSubscription(Long groupId, Long callerId) {
         FamilyGroupEntity group = requireActiveGroup(groupId);
@@ -90,7 +95,8 @@ public class SubscriptionService {
         subscriptionRepository.save(subscription);
 
         updateBalance(groupId, newPackage, now);
-        capMemberLimits(groupId, newPackage, now);
+        List<CapLimitResult> changedLimits = capMemberLimits(groupId, newPackage, now);
+        notifyLimitChanges(groupId, changedLimits, now);
 
         auditService.save(auditService.log(groupId, callerId, null, ActionType.PACKAGE_CHANGED, now,
             Map.of(
@@ -124,13 +130,14 @@ public class SubscriptionService {
         balanceRepository.save(balance);
     }
 
-    private void capMemberLimits(Long groupId, ServicePackageEntity newPackage, OffsetDateTime now) {
+    private List<CapLimitResult> capMemberLimits(
+            Long groupId, ServicePackageEntity newPackage, OffsetDateTime now) {
         Set<Long> activeUserIds = memberRepository.findByGroupIdAndStatus(groupId, MemberStatus.ACTIVE)
             .stream()
             .map(GroupMemberEntity::getUserId)
             .collect(Collectors.toSet());
         if (activeUserIds.isEmpty()) {
-            return;
+            return List.of();
         }
 
         long periodId = BillingPeriodService.periodId(now, virtualClock.getZone());
@@ -141,29 +148,58 @@ public class SubscriptionService {
                 UserUsageEntity::getUsedValue,
                 Double::sum));
 
-        List<UserLimitEntity> updated = new ArrayList<>();
+        List<CapLimitResult> updated = new ArrayList<>();
         for (UserLimitEntity limit : limitRepository.findAllByGroupId(groupId)) {
             if (!activeUserIds.contains(limit.getUserId())) {
                 continue;
             }
-            capLimit(limit, newPackage, usedByKey);
-            updated.add(limit);
+            double used = usedByKey.getOrDefault(key(limit.getUserId(), limit.getResourceType()), 0d);
+            capLimit(limit, newPackage, used);
+            updated.add(new CapLimitResult(limit, used));
         }
         if (!updated.isEmpty()) {
-            limitRepository.saveAll(updated);
+            limitRepository.saveAll(updated.stream().map(CapLimitResult::limit).toList());
         }
+        return updated;
     }
 
-    private void capLimit(UserLimitEntity limit, ServicePackageEntity newPackage, Map<String, Double> usedByKey) {
+    private void capLimit(UserLimitEntity limit, ServicePackageEntity newPackage, double used) {
         double newTotal = limit.getResourceType() == ResourceType.TRAFFIC
             ? newPackage.getTotalTraffic()
             : newPackage.getTotalMinutes().doubleValue();
-        double used = usedByKey.getOrDefault(key(limit.getUserId(), limit.getResourceType()), 0d);
 
         if (limit.getLimitValue() > newTotal) {
             limit.setLimitValue(newTotal);
         }
         limit.setIsBlocked(limit.getLimitValue() < used - EPSILON);
+    }
+
+    private void notifyLimitChanges(
+            Long groupId, List<CapLimitResult> changedLimits, OffsetDateTime now) {
+        if (changedLimits.isEmpty()) {
+            return;
+        }
+        long periodId = BillingPeriodService.periodId(now, virtualClock.getZone());
+        String traceId = TraceContext.currentTraceId();
+        for (CapLimitResult result : changedLimits) {
+            UserLimitEntity limit = result.limit();
+            notificationThresholdService.evaluateAfterLimitChange(
+                    limit.getUserId(),
+                    groupId,
+                    limit.getResourceType(),
+                    periodId,
+                    now,
+                    traceId);
+            if (Boolean.TRUE.equals(limit.getIsBlocked())) {
+                domainNotificationService.notifyLimitExceeded(
+                        groupId,
+                        limit.getUserId(),
+                        limit.getResourceType(),
+                        result.usedValue(),
+                        limit.getLimitValue(),
+                        now);
+            }
+        }
     }
 
     private double usedValue(List<UserUsageEntity> usages, ResourceType type) {
@@ -246,4 +282,6 @@ public class SubscriptionService {
     private static String key(Long userId, ResourceType type) {
         return userId + ":" + type.name();
     }
+
+    private record CapLimitResult(UserLimitEntity limit, double usedValue) {}
 }

@@ -28,6 +28,7 @@ import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupPackageBalanceRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
+import ru.tmobile.backend.notifications.service.ConsumptionNotificationService;
 
 @Slf4j
 @Service
@@ -42,6 +43,7 @@ public class ConsumptionEventService {
     private final GroupMemberRepository groupMemberRepository;
     private final DailyUsageStatRepository dailyUsageStatRepository;
     private final VirtualClockService virtualClockService;
+    private final ConsumptionNotificationService consumptionNotificationService;
 
     @Transactional
     public void saveConsumptionEvent(
@@ -90,6 +92,8 @@ public class ConsumptionEventService {
 
         if (resolvedGroupId != null && deductedAmount > 0d) {
             accumulateDailyUsage(userId, resolvedGroupId, limitResType, deductedAmount, periodNumber, now);
+            consumptionNotificationService.onConsumptionDeducted(
+                    userId, resolvedGroupId, limitResType, deductedAmount, periodNumber, now, eventId);
         }
 
         ConsumptionEventEntity consumptionEvent = new ConsumptionEventEntity();
@@ -97,6 +101,7 @@ public class ConsumptionEventService {
         consumptionEvent.setUserId(userId);
         consumptionEvent.setResourceType(limitResType);
         consumptionEvent.setAmount(amount);
+        consumptionEvent.setDeductedAmount(deductedAmount);
         consumptionEvent.setEventTimestamp(eventTimestamp);
         consumptionEvent.setProcessedAt(now);
         consumptionEvent.setGroupId(resolvedGroupId);

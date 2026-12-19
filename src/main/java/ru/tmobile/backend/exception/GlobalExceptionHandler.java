@@ -17,6 +17,7 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.shared.dto.ErrorResponse;
+import ru.tmobile.backend.shared.trace.TraceContext;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -31,25 +32,25 @@ public class GlobalExceptionHandler {
 
     @ExceptionHandler(BusinessRuleViolationException.class)
     public ResponseEntity<ErrorResponse> handleBusinessRule(BusinessRuleViolationException ex) {
+        String traceId = TraceContext.currentTraceId();
+        log.warn("Request failed [trace_id={}]: error_code={}, message={}",
+                traceId, ex.getErrorCode(), ex.getMessage());
         ResponseEntity.BodyBuilder builder = ResponseEntity.status(ex.getHttpStatus());
         if (ex.getRetryAfterSeconds() != null) {
             builder.header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()));
         }
-        return builder.body(ErrorResponse.of(clock, ex.getErrorCode(), ex.getMessage(), ex.getDetails()));
+        return builder.body(ErrorResponse.of(
+                clock, ex.getErrorCode(), ex.getMessage(), ex.getDetails(), traceId));
     }
 
     @ExceptionHandler(AuthenticationException.class)
     public ResponseEntity<ErrorResponse> handleAuthentication(AuthenticationException ex) {
-        return ResponseEntity
-                .status(ex.getHttpStatus())
-                .body(ErrorResponse.of(clock, ex.getErrorCode(), ex.getMessage()));
+        return errorResponse(ex.getHttpStatus(), ex.getErrorCode(), ex.getMessage(), null);
     }
 
     @ExceptionHandler(AuthorizationException.class)
     public ResponseEntity<ErrorResponse> handleAuthorization(AuthorizationException ex) {
-        return ResponseEntity
-                .status(ex.getHttpStatus())
-                .body(ErrorResponse.of(clock, ex.getErrorCode(), ex.getMessage()));
+        return errorResponse(ex.getHttpStatus(), ex.getErrorCode(), ex.getMessage(), null);
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
@@ -58,30 +59,24 @@ public class GlobalExceptionHandler {
         ex.getBindingResult().getFieldErrors().forEach(err ->
                 details.put(err.getField(), err.getDefaultMessage())
         );
-        return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
-                .body(ErrorResponse.of(clock, "VALIDATION_ERROR", "Request validation failed", details));
+        return errorResponse(
+                HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", "Request validation failed", details);
     }
 
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<ErrorResponse> handleIllegalArgument(IllegalArgumentException ex) {
-        return ResponseEntity
-                .status(HttpStatus.BAD_REQUEST)
-                .body(ErrorResponse.of(clock, "INVALID_ARGUMENT", ex.getMessage()));
+        return errorResponse(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", ex.getMessage(), null);
     }
 
     @ExceptionHandler(NoResourceFoundException.class)
     public ResponseEntity<ErrorResponse> handleNoResource(NoResourceFoundException ex) {
-        return ResponseEntity
-                .status(HttpStatus.NOT_FOUND)
-                .body(ErrorResponse.of(clock, "NOT_FOUND", "Resource not found"));
+        return errorResponse(HttpStatus.NOT_FOUND, "NOT_FOUND", "Resource not found", null);
     }
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException ex) {
-        return ResponseEntity
-                .status(HttpStatus.METHOD_NOT_ALLOWED)
-                .body(ErrorResponse.of(clock, "METHOD_NOT_ALLOWED", ex.getMessage()));
+        return errorResponse(
+                HttpStatus.METHOD_NOT_ALLOWED, "METHOD_NOT_ALLOWED", ex.getMessage(), null);
     }
 
     @ExceptionHandler(ResponseStatusException.class)
@@ -89,16 +84,28 @@ public class GlobalExceptionHandler {
         HttpStatus status = HttpStatus.resolve(ex.getStatusCode().value());
         HttpStatus resolved = status == null ? HttpStatus.INTERNAL_SERVER_ERROR : status;
         String code = resolved == HttpStatus.CONFLICT ? "CONFLICT" : resolved.name();
-        return ResponseEntity
-                .status(resolved)
-                .body(ErrorResponse.of(clock, code, ex.getReason() == null ? resolved.getReasonPhrase() : ex.getReason()));
+        return errorResponse(
+                resolved, code, ex.getReason() == null ? resolved.getReasonPhrase() : ex.getReason(), null);
     }
 
     @ExceptionHandler(Exception.class)
     public ResponseEntity<ErrorResponse> handleUnexpected(Exception ex) {
-        log.error("Unhandled exception", ex);
+        String traceId = TraceContext.currentTraceId();
+        log.error("Unhandled exception [trace_id={}]", traceId, ex);
         return ResponseEntity
                 .status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(ErrorResponse.of(clock, "INTERNAL_SERVER_ERROR", "Internal server error"));
+                .body(ErrorResponse.of(
+                        clock, "INTERNAL_SERVER_ERROR", "Internal server error", null, traceId));
+    }
+
+    private ResponseEntity<ErrorResponse> errorResponse(
+            HttpStatus status,
+            String errorCode,
+            String message,
+            Map<String, Object> details) {
+        String traceId = TraceContext.currentTraceId();
+        log.warn("Request failed [trace_id={}]: error_code={}, message={}", traceId, errorCode, message);
+        return ResponseEntity.status(status)
+                .body(ErrorResponse.of(clock, errorCode, message, details, traceId));
     }
 }

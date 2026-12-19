@@ -10,10 +10,13 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import lombok.extern.slf4j.Slf4j;
 import ru.tmobile.backend.auth.repository.UserSessionRepository;
 import ru.tmobile.backend.shared.dto.ErrorResponse;
+import ru.tmobile.backend.shared.trace.TraceContext;
 import tools.jackson.databind.ObjectMapper;
 
+@Slf4j
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
 
@@ -92,7 +95,9 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
         response.setContentType("application/json");
         response.setCharacterEncoding("UTF-8");
 
-        ErrorResponse error = ErrorResponse.of(errorCode, message);
+        String traceId = TraceContext.currentTraceId();
+        log.warn("Authentication failed [trace_id={}]: {}", traceId, message);
+        ErrorResponse error = ErrorResponse.of(errorCode, message, null, traceId);
         response.getWriter().write(objectMapper.writeValueAsString(error));
     }
 }

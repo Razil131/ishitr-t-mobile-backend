@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -155,7 +156,7 @@ class GroupDetailsServiceTest {
     @Test void buildsGroupDetailWithMembersLimitsAndPackage() {
         when(virtualClockService.instant()).thenReturn(
             OffsetDateTime.of(2026, 1, 15, 0, 0, 0, 0, ZoneOffset.UTC).toInstant());
-        when(memberRepository.findByGroupId(10L))
+        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
             .thenReturn(List.of(
                 member(1L, MemberRole.OWNER, MemberStatus.ACTIVE),
                 member(2L, MemberRole.MEMBER, MemberStatus.ACTIVE)));
@@ -212,11 +213,14 @@ class GroupDetailsServiceTest {
         assertThat(fullLimit.limitValue()).isEqualTo(50d);
     }
 
-    @Test void mapsLeaveStatusAndBuildsPackage() {
+    @Test void detailResponseContainsOnlyActiveMembers() {
         when(virtualClockService.instant()).thenReturn(Instant.parse("2026-04-10T00:00:00Z"));
-        when(memberRepository.findByGroupId(10L))
-            .thenReturn(List.of(member(3L, MemberRole.MEMBER, MemberStatus.LEAVE)));
-        when(userRepository.findByIdIn(List.of(3L))).thenReturn(List.of());
+        when(memberRepository.findByGroupIdAndStatus(10L, MemberStatus.ACTIVE))
+            .thenReturn(List.of(
+                member(1L, MemberRole.OWNER, MemberStatus.ACTIVE),
+                member(2L, MemberRole.MEMBER, MemberStatus.ACTIVE)));
+        when(userRepository.findByIdIn(List.of(1L, 2L)))
+            .thenReturn(List.of(user(1L, "+7001", "Иван"), user(2L, "+7002", "Пётр")));
         when(userLimitRepository.findAllByGroupId(10L)).thenReturn(List.of());
         when(userUsageRepository.findAllByGroupIdAndPeriodId(10L, 4L)).thenReturn(List.of());
         stubPackage(50d, 1000L);
@@ -226,11 +230,11 @@ class GroupDetailsServiceTest {
         verify(billingPeriodService).ensureCurrentPeriod(eq(10L), any());
         assertThat(result.packageInfo()).isNotNull();
         assertThat(result.packageInfo().packageId()).isEqualTo(100L);
-        assertThat(result.members()).hasSize(1);
-        assertThat(result.members().get(0).status()).isEqualTo("LEFT");
-        assertThat(result.members().get(0).phoneNumber()).isNull();
-        assertThat(result.members().get(0).name()).isNull();
-        assertThat(findLimit(result.members().get(0), ResourceType.TRAFFIC).limitValue()).isEqualTo(50d);
+        assertThat(result.members()).hasSize(2);
+        assertThat(result.members()).allMatch(m -> m.status().equals("ACTIVE"));
+        assertThat(result.memberCount()).isEqualTo(2);
+        verify(memberRepository).findByGroupIdAndStatus(10L, MemberStatus.ACTIVE);
+        verify(memberRepository, never()).findByGroupId(10L);
     }
 
     @Test void toLimitResponseOwnerSeesAllActiveMembers() {

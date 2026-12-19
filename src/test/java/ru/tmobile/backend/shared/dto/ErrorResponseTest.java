@@ -37,6 +37,11 @@ class ErrorResponseTest {
         assertEquals("trace-1", r.trace_id());
     }
 
+    @Test void clockFactoryPreservesProvidedTraceId() {
+        ErrorResponse r = ErrorResponse.of(Clock.systemUTC(), "CODE", "msg", null, "trace-2");
+        assertEquals("trace-2", r.trace_id());
+    }
+
     @Test void jsonSerializesFlatShape() throws Exception {
         ObjectMapper mapper = new ObjectMapper().findAndRegisterModules().disable(com.fasterxml.jackson.databind.SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
         String json = mapper.writeValueAsString(ErrorResponse.of("CODE", "msg"));

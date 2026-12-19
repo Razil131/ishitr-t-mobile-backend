@@ -54,6 +54,8 @@ import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupPackageBalanceRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
+import ru.tmobile.backend.notifications.service.DomainNotificationService;
+import ru.tmobile.backend.notifications.service.NotificationThresholdService;
 import ru.tmobile.backend.tariffs.entity.ServicePackageEntity;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 
@@ -68,6 +70,8 @@ class SubscriptionServiceTest {
     @Mock UserLimitRepository limitRepo;
     @Mock GroupAuditService auditService;
     @Mock VirtualClockService clock;
+    @Mock NotificationThresholdService notificationThresholdService;
+    @Mock DomainNotificationService domainNotificationService;
 
     SubscriptionService svc;
     OffsetDateTime now;
@@ -76,7 +80,8 @@ class SubscriptionServiceTest {
     @BeforeEach
     void setUp() {
         svc = new SubscriptionService(groupRepo, memberRepo, subscriptionRepo, balanceRepo, packageRepo,
-            usageRepo, limitRepo, auditService, clock);
+            usageRepo, limitRepo, auditService, clock,
+            notificationThresholdService, domainNotificationService);
         lenient().when(clock.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         now = OffsetDateTime.of(2026, 1, 15, 12, 0, 0, 0, ZoneOffset.UTC);
         nowInstant = now.toInstant();
@@ -339,6 +344,16 @@ class SubscriptionServiceTest {
         assertEquals(40d, minutesLimit.getLimitValue());
         assertTrue(trafficLimit.getIsBlocked());
         assertTrue(minutesLimit.getIsBlocked());
+        verify(notificationThresholdService).evaluateAfterLimitChange(
+            eq(1L), eq(groupId), eq(ResourceType.TRAFFIC), eq(1L), any(OffsetDateTime.class), any());
+        verify(notificationThresholdService).evaluateAfterLimitChange(
+            eq(1L), eq(groupId), eq(ResourceType.MINUTES), eq(1L), any(OffsetDateTime.class), any());
+        verify(domainNotificationService).notifyLimitExceeded(
+            eq(groupId), eq(1L), eq(ResourceType.TRAFFIC), eq(20d), eq(15d),
+            any(OffsetDateTime.class));
+        verify(domainNotificationService).notifyLimitExceeded(
+            eq(groupId), eq(1L), eq(ResourceType.MINUTES), eq(60d), eq(40d),
+            any(OffsetDateTime.class));
     }
 
     @Test

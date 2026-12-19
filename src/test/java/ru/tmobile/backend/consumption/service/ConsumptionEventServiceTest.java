@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import java.time.OffsetDateTime;
@@ -40,6 +41,7 @@ import ru.tmobile.backend.groups.entity.UserLimitEntity;
 import ru.tmobile.backend.groups.repository.GroupPackageBalanceRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
+import ru.tmobile.backend.notifications.service.ConsumptionNotificationService;
 
 @ExtendWith(MockitoExtension.class)
 class ConsumptionEventServiceTest {
@@ -51,12 +53,13 @@ class ConsumptionEventServiceTest {
     @Mock ru.tmobile.backend.groups.repository.GroupMemberRepository memberRepo;
     @Mock ru.tmobile.backend.groups.analytics.repository.DailyUsageStatRepository dailyStatRepo;
     @Mock VirtualClockService clock;
+    @Mock ConsumptionNotificationService notificationService;
     ConsumptionEventService svc;
     OffsetDateTime now;
 
     @BeforeEach void up() {
         svc = new ConsumptionEventService(usageRepo, eventRepo, limitRepo, balanceRepo, subscriptionRepo,
-            memberRepo, dailyStatRepo, clock);
+            memberRepo, dailyStatRepo, clock, notificationService);
         lenient().when(clock.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         now = OffsetDateTime.of(2026, 1, 15, 12, 0, 0, 0, ZoneOffset.UTC);
     }
@@ -143,6 +146,7 @@ class ConsumptionEventServiceTest {
         verify(eventRepo).save(any());
         verify(usageRepo, never()).save(any());
         verify(dailyStatRepo, never()).save(any());
+        verifyNoInteractions(notificationService);
     }
 
     @Test void accumulatesOnlyDeductedAmountWhenGroupBalanceIsLowerThanEvent() {
@@ -163,6 +167,11 @@ class ConsumptionEventServiceTest {
         ArgumentCaptor<DailyUsageStatEntity> dc = ArgumentCaptor.forClass(DailyUsageStatEntity.class);
         verify(dailyStatRepo).save(dc.capture());
         assertEquals(5.0, dc.getValue().getAmount());
+        ArgumentCaptor<ConsumptionEventEntity> eventCaptor =
+                ArgumentCaptor.forClass(ConsumptionEventEntity.class);
+        verify(eventRepo).save(eventCaptor.capture());
+        assertEquals(50.0, eventCaptor.getValue().getAmount());
+        assertEquals(5.0, eventCaptor.getValue().getDeductedAmount());
     }
 
     @Test void skipsDailyStatWhenUserHasNoActiveGroup() {
@@ -174,6 +183,7 @@ class ConsumptionEventServiceTest {
 
         verify(eventRepo).save(any());
         verify(dailyStatRepo, never()).save(any());
+        verifyNoInteractions(notificationService);
     }
 
     @Test void deductsFromGroupBalanceWhenPersonalLimitNotSet() {
@@ -204,6 +214,7 @@ class ConsumptionEventServiceTest {
         when(eventRepo.existsByEventId("dup")).thenReturn(true);
         svc.saveConsumptionEvent("dup", 1L, "TRAFFIC", 10.0, now, 5L);
         verify(eventRepo, never()).save(any());
+        verifyNoInteractions(notificationService);
     }
 
     @Test void ignoresNullAmount() {
@@ -243,6 +254,7 @@ class ConsumptionEventServiceTest {
         svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 10.0, now, null);
         verify(eventRepo).save(any());
         verify(balanceRepo, never()).findByGroupIdAndPeriodIdForUpdate(anyLong(), anyLong());
+        verifyNoInteractions(notificationService);
     }
 
     @Test void savesEventButSkipsDeductionWhenNoActiveSubscription() {
@@ -253,6 +265,7 @@ class ConsumptionEventServiceTest {
         svc.saveConsumptionEvent("e", 1L, "TRAFFIC", 10.0, now, 5L);
         verify(eventRepo).save(any());
         verify(balanceRepo, never()).findByGroupIdAndPeriodIdForUpdate(anyLong(), anyLong());
+        verifyNoInteractions(notificationService);
     }
 
     @Test void savesButSkipsDeductionWhenUserAlreadyBlocked() {
@@ -282,6 +295,25 @@ class ConsumptionEventServiceTest {
         verify(usageRepo).save(uc.capture());
         assertEquals(50.0, uc.getValue().getUsedValue());
         assertFalse(ul.getIsBlocked());
+    }
+
+    @Test void triggersNotificationChecksAfterSuccessfulDeduction() {
+        setupCommonStubs();
+        UserLimitEntity ul = limit(1L, 5L, ResourceType.TRAFFIC, 100.0, false);
+        GroupPackageBalanceEntity bal = balance(5L, 1L, 500.0, 1000L);
+        when(limitRepo.findByUserIdAndGroupIdAndResourceType(1L, 5L, ResourceType.TRAFFIC)).thenReturn(Optional.of(ul));
+        when(subscriptionRepo.findActiveByGroupId(eq(5L), any())).thenReturn(Optional.of(sub(5L)));
+        when(balanceRepo.findByGroupIdAndPeriodIdForUpdate(5L, 1L)).thenReturn(Optional.of(bal));
+        when(usageRepo.findByUserIdAndGroupIdAndPeriodIdAndResourceType(1L, 5L, 1L, ResourceType.TRAFFIC))
+            .thenReturn(Optional.empty());
+        when(dailyStatRepo.findByUserIdAndGroupIdAndResourceTypeAndDate(1L, 5L, ResourceType.TRAFFIC, now.toLocalDate()))
+            .thenReturn(Optional.empty());
+
+        svc.saveConsumptionEvent("notify", 1L, "TRAFFIC", 50.0, now, 5L);
+
+        verify(notificationService).onConsumptionDeducted(
+            1L, 5L, ResourceType.TRAFFIC, 50.0, 1L,
+            now.atZoneSameInstant(ZoneId.of("Europe/Moscow")).toOffsetDateTime(), "notify");
     }
 
     @Test void accountsFullEventEvenAbovePersonalLimitAndBlocks() {

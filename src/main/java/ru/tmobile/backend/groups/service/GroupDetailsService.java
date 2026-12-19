@@ -109,9 +109,10 @@ public class GroupDetailsService {
         long periodId = BillingPeriodService.periodId(now, zone);
         billingPeriodService.ensureCurrentPeriod(group.getId(), now);
 
-        List<GroupMemberEntity> allMembers = memberRepository.findByGroupId(group.getId());
+        List<GroupMemberEntity> activeMembers =
+            memberRepository.findByGroupIdAndStatus(group.getId(), MemberStatus.ACTIVE);
         Map<Long, UserEntity> users = userRepository
-            .findByIdIn(allMembers.stream().map(GroupMemberEntity::getUserId).toList())
+            .findByIdIn(activeMembers.stream().map(GroupMemberEntity::getUserId).toList())
             .stream()
             .collect(Collectors.toMap(UserEntity::getId, u -> u));
 
@@ -130,13 +131,10 @@ public class GroupDetailsService {
         double totalTraffic = pkg != null ? pkg.totalTrafficGb() : 0d;
         double totalMinutes = pkg != null ? pkg.totalMinutes().doubleValue() : 0d;
 
-        List<GroupMemberDetail> members = allMembers.stream()
+        List<GroupMemberDetail> members = activeMembers.stream()
             .map(m -> toMemberDetail(m, users.get(m.getUserId()), limitsByKey, usedByKey, totalTraffic, totalMinutes))
             .toList();
 
-        long activeCount = allMembers.stream()
-            .filter(m -> m.getStatus() == GroupMemberEntity.MemberStatus.ACTIVE)
-            .count();
         OwnershipTransferInfo transferPending = ownershipTransferRepository
             .findByGroupIdAndStatus(group.getId(), TransferStatus.PENDING)
             .filter(t -> t.getExpiresAt().isAfter(now))
@@ -149,7 +147,7 @@ public class GroupDetailsService {
             group.getOwnerId(),
             group.getStatus(),
             group.getCreatedAt(),
-            (int) activeCount,
+            members.size(),
             transferPending,
             members,
             pkg

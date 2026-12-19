@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -40,6 +41,7 @@ import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupPackageBalanceRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.OwnershipTransferRepository;
+import ru.tmobile.backend.notifications.service.DomainNotificationService;
 import ru.tmobile.backend.tariffs.entity.ServicePackageEntity;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 import ru.tmobile.backend.users.entity.UserEntity;
@@ -63,6 +65,7 @@ public class FamilyGroupService {
     private final GroupSubscriptionRepository groupSubscriptionRepository;
     private final ServicePackageRepository servicePackageRepository;
     private final OwnershipTransferRepository ownershipTransferRepository;
+    private final DomainNotificationService domainNotificationService;
 
     @Transactional
     public FamilyGroupEntity createGroup(Long ownerId, String name, List<Long> memberIds, boolean adminRequest) {
@@ -317,11 +320,15 @@ public class FamilyGroupService {
         target.setLeftAt(now);
         groupMemberRepository.save(target);
         userLimitService.invalidateMemberLimits(groupId, targetUserId);
-        cancelPendingTransferIfTarget(groupId, targetUserId, now);
+        Optional<OwnershipTransferEntity> canceledTransfer =
+                cancelPendingTransferIfTarget(groupId, targetUserId, now);
 
         var audit = auditService.log(groupId, callerId, targetUserId, ActionType.MEMBER_EXCLUDED, now,
             Map.of("previous_role", target.getRole().name()));
         auditService.save(audit);
+        domainNotificationService.notifyMemberExcluded(groupId, callerId, targetUserId, now);
+        canceledTransfer.ifPresent(transfer ->
+                domainNotificationService.notifyTransferFailed(transfer, "MEMBER_EXCLUDED", now));
     }
 
     @Transactional
@@ -347,21 +354,28 @@ public class FamilyGroupService {
         member.setLeftAt(now);
         groupMemberRepository.save(member);
         userLimitService.invalidateMemberLimits(groupId, callerId);
-        cancelPendingTransferIfTarget(groupId, callerId, now);
+        Optional<OwnershipTransferEntity> canceledTransfer =
+                cancelPendingTransferIfTarget(groupId, callerId, now);
 
         var audit = auditService.log(groupId, callerId, callerId, ActionType.MEMBER_LEFT, now,
             Map.of("reason", "voluntary"));
         auditService.save(audit);
+        domainNotificationService.notifyMemberLeft(groupId, group.getOwnerId(), callerId, now);
+        canceledTransfer.ifPresent(transfer ->
+                domainNotificationService.notifyTransferFailed(transfer, "MEMBER_LEFT", now));
     }
 
-    private void cancelPendingTransferIfTarget(Long groupId, Long userId, OffsetDateTime now) {
-        ownershipTransferRepository.findByGroupIdAndStatus(groupId, TransferStatus.PENDING)
-            .filter(transfer -> transfer.getToUserId().equals(userId))
-            .ifPresent(transfer -> {
-                transfer.setStatus(TransferStatus.CANCELLED);
-                transfer.setRespondedAt(now);
-                ownershipTransferRepository.save(transfer);
-            });
+    private Optional<OwnershipTransferEntity> cancelPendingTransferIfTarget(
+            Long groupId, Long userId, OffsetDateTime now) {
+        Optional<OwnershipTransferEntity> pending = ownershipTransferRepository
+            .findByGroupIdAndStatus(groupId, TransferStatus.PENDING)
+            .filter(transfer -> transfer.getToUserId().equals(userId));
+        pending.ifPresent(transfer -> {
+            transfer.setStatus(TransferStatus.CANCELLED);
+            transfer.setRespondedAt(now);
+            ownershipTransferRepository.save(transfer);
+        });
+        return pending;
     }
 
     @Transactional
@@ -395,6 +409,7 @@ public class FamilyGroupService {
         transfer.setCreatedAt(now);
         transfer.setExpiresAt(now.plusHours(TRANSFER_TTL_HOURS));
         ownershipTransferRepository.save(transfer);
+        domainNotificationService.notifyTransferRequested(transfer, now);
 
         return new OwnershipTransferResponse(groupId, OwnershipTransferInfo.from(transfer));
     }
@@ -435,6 +450,7 @@ public class FamilyGroupService {
         var audit = auditService.log(groupId, oldOwnerId, newOwnerId, ActionType.OWNERSHIP_TRANSFERRED, now,
             Map.of("previous_owner_id", oldOwnerId, "new_owner_id", newOwnerId));
         auditService.save(audit);
+        domainNotificationService.notifyTransferAccepted(transfer, now);
 
         return new OwnershipTransferResponse(groupId, OwnershipTransferInfo.from(transfer));
     }
@@ -453,6 +469,7 @@ public class FamilyGroupService {
         transfer.setStatus(TransferStatus.DECLINED);
         transfer.setRespondedAt(now);
         ownershipTransferRepository.save(transfer);
+        domainNotificationService.notifyTransferDeclined(transfer, now);
     }
 
     @Transactional
@@ -469,6 +486,7 @@ public class FamilyGroupService {
         transfer.setStatus(TransferStatus.CANCELLED);
         transfer.setRespondedAt(now);
         ownershipTransferRepository.save(transfer);
+        domainNotificationService.notifyTransferCancelled(transfer, now);
     }
 
     @Transactional
@@ -520,6 +538,7 @@ public class FamilyGroupService {
                 transfer.setStatus(TransferStatus.EXPIRED);
                 transfer.setRespondedAt(now);
                 ownershipTransferRepository.save(transfer);
+                domainNotificationService.notifyTransferExpired(transfer, now);
             });
     }
 
@@ -543,6 +562,9 @@ public class FamilyGroupService {
         Long ownerId = group.getOwnerId();
 
         List<GroupMemberEntity> members = groupMemberRepository.findByGroupIdAndStatus(groupId, MemberStatus.ACTIVE);
+        List<Long> memberIds = members.stream()
+                .map(GroupMemberEntity::getUserId)
+                .toList();
         for (GroupMemberEntity member : members) {
             member.setStatus(MemberStatus.EXCLUDED);
             member.setLeftAt(now);
@@ -571,6 +593,7 @@ public class FamilyGroupService {
         var audit = auditService.log(groupId, ownerId, ownerId, ActionType.GROUP_DISBANDED, now,
             Map.of("members_count_at_disband", members.size()));
         auditService.save(audit);
+        domainNotificationService.notifyGroupDisbanded(groupId, ownerId, memberIds, now);
     }
 
     public void disbandGroup(Long groupId, Long callerId) {

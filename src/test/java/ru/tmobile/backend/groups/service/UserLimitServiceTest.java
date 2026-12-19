@@ -50,6 +50,8 @@ import ru.tmobile.backend.groups.repository.FamilyGroupRepository;
 import ru.tmobile.backend.groups.repository.GroupMemberRepository;
 import ru.tmobile.backend.groups.repository.GroupSubscriptionRepository;
 import ru.tmobile.backend.groups.repository.UserLimitRepository;
+import ru.tmobile.backend.notifications.service.DomainNotificationService;
+import ru.tmobile.backend.notifications.service.NotificationThresholdService;
 import ru.tmobile.backend.tariffs.entity.ServicePackageEntity;
 import ru.tmobile.backend.tariffs.repository.ServicePackageRepository;
 
@@ -63,6 +65,8 @@ class UserLimitServiceTest {
     @Mock GroupMemberRepository memberRepo;
     @Mock VirtualClockService clock;
     @Mock GroupAuditService auditService;
+    @Mock NotificationThresholdService notificationThresholdService;
+    @Mock DomainNotificationService domainNotificationService;
 
     UserLimitService svc;
     OffsetDateTime now;
@@ -71,7 +75,8 @@ class UserLimitServiceTest {
     @BeforeEach
     void setUp() {
         svc = new UserLimitService(limitRepo, usageRepo, subscriptionRepo, packageRepo,
-            groupRepo, memberRepo, clock, auditService);
+            groupRepo, memberRepo, clock, auditService,
+            notificationThresholdService, domainNotificationService);
         lenient().when(clock.getZone()).thenReturn(ZoneId.of("Europe/Moscow"));
         now = OffsetDateTime.of(2026, 1, 15, 12, 0, 0, 0, ZoneOffset.UTC);
         nowInstant = now.toInstant();
@@ -228,6 +233,11 @@ class UserLimitServiceTest {
         ArgumentCaptor<UserLimitEntity> captor = ArgumentCaptor.forClass(UserLimitEntity.class);
         verify(limitRepo).save(captor.capture());
         assertTrue(captor.getValue().getIsBlocked());
+        verify(notificationThresholdService).evaluateAfterLimitChange(
+            eq(userId), eq(groupId), eq(ResourceType.TRAFFIC), eq(1L), any(OffsetDateTime.class), any());
+        verify(domainNotificationService).notifyLimitExceeded(
+            eq(groupId), eq(userId), eq(ResourceType.TRAFFIC), eq(150.0), eq(100.0),
+            any(OffsetDateTime.class));
     }
 
     @Test
@@ -606,6 +616,11 @@ class UserLimitServiceTest {
         ArgumentCaptor<UserLimitEntity> captor = ArgumentCaptor.forClass(UserLimitEntity.class);
         verify(limitRepo).save(captor.capture());
         assertTrue(captor.getValue().getIsBlocked());
+        verify(notificationThresholdService).evaluateAfterLimitChange(
+            eq(userId), eq(groupId), eq(ResourceType.TRAFFIC), eq(1L), any(OffsetDateTime.class), any());
+        verify(domainNotificationService).notifyLimitExceeded(
+            eq(groupId), eq(userId), eq(ResourceType.TRAFFIC), eq(150.0), eq(100.0),
+            any(OffsetDateTime.class));
     }
 
     @Test

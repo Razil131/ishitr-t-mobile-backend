@@ -1,6 +1,6 @@
 # ⚙️ Т-мобайл: Backend
 
-[![Status](https://img.shields.io/badge/Status-In%20Progress-yellow)]()
+[![Status](https://img.shields.io/badge/Status-Готово-green)]()
 [![Java](https://img.shields.io/badge/Java-26-blue)]()
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.1-green)]()
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue)]()
@@ -32,7 +32,8 @@ Backend - один из сервисов распределённой архит
 - ✅ **Тарифы группы** - каталог пакетов и немедленная смена пакета с пересчётом остатка и лимитов (UC-18/BR-23).
 - ✅ **Расчётные периоды** - автоматическая смена периода по виртуальному времени из Kafka, архивация статистики.
 - ✅ **Потребление** - идемпотентная обработка событий, частичное списание при недостатке остатка, блокировка пользователя при исчерпании лимита; запоздалые события учитываются текущим моментом (BR-16).
-- ✅ **Аналитика** - статистика по дням, прогноз исчерпания пакета, история изменений группы (audit log).
+- ✅ **Уведомления и аномалии** - транзакционный outbox и повторная доставка push, пороги 80% / 100% для личных лимитов и общего пакета, уведомления при снижении лимита или смене тарифа, точное скользящее 6-часовое окно аномалий и события состава группы и передачи владения (BR-05, BR-15, UC-02, UC-07…UC-12).
+- ✅ **Аналитика** - статистика по дням, прогноз исчерпания пакета, история изменений группы.
 - ✅ **OpenAPI** - интерактивная документация через Swagger UI.
 
 ---
@@ -71,6 +72,15 @@ cp .env.example .env
 | `POSTGRES_PASSWORD` | `change_me_locally`                              | Пароль PostgreSQL                   |
 | `JWT_SECRET`        | `t-mobile-dev-secret-key-change-in-prod-32bytes-min` | Секрет подписи JWT (мин. 32 байта) |
 | `GENERATOR_API_KEY` | `change_me_locally`                              | Ключ `X-API-Key` для контейнера генератора в Compose |
+| `NOTIFICATIONS_PUSH_PROVIDER` | `log`                                   | Push-провайдер: `log` или `fcm`     |
+| `FCM_PROJECT_ID`    | -                                                | ID проекта Firebase для FCM HTTP v1 |
+| `FCM_CREDENTIALS_LOCATION` | -                                         | Путь к JSON сервисного аккаунта Google |
+| `FCM_TOPIC_PREFIX`  | `user-`                                          | Префикс топика получателя: `<префикс><user_id>` |
+| `NOTIFICATIONS_DELIVERY_POLL_INTERVAL_MS` | `1000`                    | Интервал опроса outbox доставки |
+| `NOTIFICATIONS_DELIVERY_BATCH_SIZE` | `20`                              | Размер пачки доставки |
+| `NOTIFICATIONS_DELIVERY_LEASE_SECONDS` | `300`                         | Время аренды записи при отправке; просроченная аренда возвращает запись в обработку |
+| `NOTIFICATIONS_DELIVERY_RETRY_BASE_DELAY_MS` | `1000`                 | Начальная задержка повтора |
+| `NOTIFICATIONS_DELIVERY_RETRY_MAX_DELAY_MS` | `300000`                | Максимальная задержка повтора |
 
 > ⚠️ Для локального запуска учётные данные PostgreSQL должны совпадать с `application.yml` (`postgres` / `postgres_pwd`) - Spring подключается к БД по значениям из конфигурации, а не из `.env`.
 
@@ -198,6 +208,14 @@ Flyway применит миграции автоматически, Hibernate �
 
 ---
 
+## 🧭 Диагностический trace_id
+
+- Входящий заголовок `X-Trace-Id` (символы `A-Z`, `a-z`, `0-9`, `.`, `_`, `-`; до 128 символов) сохраняется; если его нет или он некорректен, генерируется UUID.
+- Значение возвращается в заголовке `X-Trace-Id` и используется в `ErrorResponse.trace_id`; сообщения об ошибках пишутся в лог с этим же `trace_id`.
+- Для события потребления диагностическим идентификатором уведомления служит `event_id`: он пишется в логи отправки и в `data.trace_id` push-сообщения.
+
+---
+
 ## 📨 Интеграция с Kafka
 
 | Топик                | Направление | Назначение                                              |
@@ -208,6 +226,7 @@ Flyway применит миграции автоматически, Hibernate �
 **Обработка потребления** (`ConsumptionEventListener` → `ConsumptionEventService`):
 
 - идемпотентность по `event_id` - повторное событие игнорируется;
+- события с невалидным `event_id` (не UUID), нечисловым/неположительным `amount`, неизвестным `resource_type` или некорректной меткой времени отклоняются без записи в журнал;
 - частичное списание: при недостатке остатка пакета списывается `min(остаток, объём события)`;
 - при исчерпании лимита пользователь блокируется (`is_blocked`);
 - события без подписки или с нулевым остатком фиксируются в логах и не роняют обработку;
@@ -222,11 +241,50 @@ Flyway применит миграции автоматически, Hibernate �
 
 ---
 
+## 🔔 Уведомления и аномалии
+
+Пороговые проверки запускаются после фактического списания из пакета, а также после изменения лимитов и тарифа. Это покрывает исчерпание, возникшее без нового события потребления.
+
+**Пороговые уведомления** (`ConsumptionNotificationService` → `NotificationThresholdService`):
+
+- личный порог: уведомление получает участник и владелец группы (если владелец совпадает с участником - одно уведомление);
+- общий порог: уведомление получают все активные участники группы;
+- уведомление и запись outbox создаются в той же транзакции, что и списание/изменение лимита/тарифа;
+- запись `notification_logs` создаётся только после успешной доставки; повторная постановка того же порога тому же получателю в том же периоде подавляется уникальным ключом outbox;
+- при снижении лимита или переходе на тариф с исчерпанным остатком участник получает отдельное уведомление `LIMIT_EXCEEDED`.
+
+**Аномальный рост** (`AnomalyDetectionService`):
+
+- фактические списания агрегируются в `hourly_usage_stats` по часу виртуального времени;
+- для трафика суммируются фактические списания `consumption_events.deducted_amount` за точное скользящее окно `[now - 6 часов, now]`; окно не обрезается на границе расчётного периода;
+- аномалия фиксируется при достижении `15%` личного лимита трафика или `10%` общего объёма пакета одним потребителем;
+- уведомление уходит владельцу группы; если аномалию создал сам владелец, в тексте он указывается как потребитель;
+- уведомление отправляется в момент перехода окна из «нормы» в «аномалию», а не на каждое последующее событие; флаг `is_anomaly` из Kafka не используется.
+
+**Доставка и остальные события** (`NotificationDeliveryWorker`):
+
+- outbox `notification_deliveries` хранит `PENDING` / `PROCESSING` / `SENT`, число попыток, время следующей попытки и последнюю ошибку;
+- воркер забирает пачку через `FOR UPDATE SKIP LOCKED`, отправляет push вне транзакции и возвращает запись в `PENDING` с экспоненциальной задержкой при ошибке; после успешной отправки запись становится `SENT`;
+- уведомления также формируются при снижении лимита, выходе и исключении участника, запросе/принятии/отклонении/отмене/истечении передачи владения и расформировании группы;
+- фоновый процесс переводит просроченные передачи владения в `EXPIRED` по виртуальному времени и уведомляет инициатора.
+
+**Push-провайдеры** (`notifications.push.provider`):
+
+| Значение | Поведение |
+| :------- | :-------- |
+| `log` (по умолчанию) | Уведомление пишется в лог; внешние запросы не выполняются |
+| `fcm` | FCM HTTP v1: сервисный аккаунт Google, OAuth access token и отправка в topic `FCM_TOPIC_PREFIX + user_id` |
+
+Для FCM задайте `FCM_PROJECT_ID`, `FCM_CREDENTIALS_LOCATION` и при необходимости `FCM_TOPIC_PREFIX`.
+
+---
+
 ## 🗄 База данных
 
 - Миграции - Flyway:
   - [V1__init_schema.sql](src/main/resources/db/migration/V1__init_schema.sql) - **17 таблиц** и enum-типы;
-  - [V3__group_name_member_left_at_ownership_transfers.sql](src/main/resources/db/migration/V2__group_name_member_left_at_ownership_transfers.sql) - таблица `ownership_transfers` (18-я), название группы, `left_at` у участника и значение `PACKAGE_CHANGED` в `E_ACTION_TYPE`.
+  - [V2__group_name_member_left_at_ownership_transfers.sql](src/main/resources/db/migration/V2__group_name_member_left_at_ownership_transfers.sql) - таблица `ownership_transfers`, название группы, `left_at` у участника и значение `PACKAGE_CHANGED` в `E_ACTION_TYPE`;
+  - [V3__notifications_integrity_and_defaults.sql](src/main/resources/db/migration/V3__notifications_integrity_and_defaults.sql) - уникальные индексы порогов/логов, пороги по умолчанию, outbox доставки и фактическое списанное количество для точного окна аномалий;
 - Схема проверяется Hibernate при старте (`ddl-auto: validate`), поэтому миграции и entity должны совпадать.
 - Источник истины по схеме - [Data_Dictionary.md](https://github.com/shedoesacase/ishitr-t-mobile-docs/blob/main/02_Database/Data_Dictionary.md).
 
@@ -239,7 +297,7 @@ Flyway применит миграции автоматически, Hibernate �
 ./gradlew test          # Linux / macOS
 ```
 
-В проекте **35** тестовых классов, повторяющих структуру `main` (`auth`, `groups`, `consumption`, `clock`, `audit`, `users`, `tariffs`, `config`, `exception`, `shared`). Покрыты сервисы (включая `BillingPeriodService` и `SubscriptionService`), контроллеры, DTO, security-фильтр и обработка событий.
+В проекте **48** тестовых классов, повторяющих структуру `main` (`auth`, `groups`, `consumption`, `notifications`, `clock`, `audit`, `users`, `tariffs`, `config`, `exception`, `shared`).
 
 ---
 

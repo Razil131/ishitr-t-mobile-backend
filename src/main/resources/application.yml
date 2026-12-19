@@ -33,6 +33,11 @@ spring:
     enabled: true
     baseline-on-migrate: true
 
+  task:
+    scheduling:
+      pool:
+        size: ${SCHEDULING_POOL_SIZE:2}
+
 springdoc:
   swagger-ui:
     path: /swagger-ui.html
@@ -41,3 +46,21 @@ jwt:
   secret: ${JWT_SECRET:t-mobile-dev-secret-key-change-in-prod-32bytes-min}
   access-token-ttl: PT15M
   refresh-token-ttl: P30D
+
+notifications:
+  push:
+    provider: ${NOTIFICATIONS_PUSH_PROVIDER:log}
+    fcm:
+      project-id: ${FCM_PROJECT_ID:}
+      credentials-location: ${FCM_CREDENTIALS_LOCATION:}
+      topic-prefix: ${FCM_TOPIC_PREFIX:user-}
+  delivery:
+    poll-interval-ms: ${NOTIFICATIONS_DELIVERY_POLL_INTERVAL_MS:1000}
+    batch-size: ${NOTIFICATIONS_DELIVERY_BATCH_SIZE:20}
+    lease-seconds: ${NOTIFICATIONS_DELIVERY_LEASE_SECONDS:300}
+    retry-base-delay-ms: ${NOTIFICATIONS_DELIVERY_RETRY_BASE_DELAY_MS:1000}
+    retry-max-delay-ms: ${NOTIFICATIONS_DELIVERY_RETRY_MAX_DELAY_MS:300000}
+
+groups:
+  ownership-transfer-expiry:
+    poll-interval-ms: ${OWNERSHIP_TRANSFER_EXPIRY_POLL_INTERVAL_MS:5000}

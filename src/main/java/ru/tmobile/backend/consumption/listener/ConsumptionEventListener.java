@@ -4,6 +4,7 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 
 import org.springframework.kafka.annotation.KafkaListener;
 import org.springframework.stereotype.Service;
@@ -33,8 +34,15 @@ public class ConsumptionEventListener {
             return;
         }
 
-        if (event.amount() <= 0){
+        if (!Double.isFinite(event.amount()) || event.amount() <= 0){
             log.warn("Invalid amount={} for eventId={}, skipping", event.amount(), event.eventId());
+            return;
+        }
+
+        try {
+            UUID.fromString(event.eventId());
+        } catch (IllegalArgumentException e) {
+            log.warn("Malformed event_id={}, skipping", event.eventId());
             return;
         }
 

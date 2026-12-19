@@ -35,6 +35,9 @@ public class ConsumptionEventEntity {
     @Column(name = "amount", nullable = false)
     private Double amount;
 
+    @Column(name = "deducted_amount")
+    private Double deductedAmount;
+
     @Column(name = "event_timestamp", nullable = false)
     private OffsetDateTime eventTimestamp;
 

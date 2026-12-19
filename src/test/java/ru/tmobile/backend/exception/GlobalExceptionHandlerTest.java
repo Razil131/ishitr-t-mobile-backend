@@ -16,6 +16,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import ru.tmobile.backend.auth.dto.RequestCodeRequest;
 import ru.tmobile.backend.clock.service.VirtualClockService;
 import ru.tmobile.backend.shared.dto.ErrorResponse;
+import ru.tmobile.backend.shared.trace.TraceContext;
 
 class GlobalExceptionHandlerTest {
     GlobalExceptionHandler handler;
@@ -102,5 +103,16 @@ class GlobalExceptionHandlerTest {
         assertEquals(HttpStatus.BAD_REQUEST, r.getStatusCode());
         assertEquals("INVALID_ARGUMENT", r.getBody().error_code());
         assertEquals("bad", r.getBody().message());
+    }
+
+    @Test void reusesCurrentTraceIdInErrorResponse() {
+        TraceContext.setTraceId("trace-handler-1");
+        try {
+            ResponseEntity<ErrorResponse> r = handler.handleIllegalArgument(
+                new IllegalArgumentException("bad"));
+            assertEquals("trace-handler-1", r.getBody().trace_id());
+        } finally {
+            TraceContext.clear();
+        }
     }
 }

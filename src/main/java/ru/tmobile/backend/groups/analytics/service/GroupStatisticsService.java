@@ -109,10 +109,14 @@ public class GroupStatisticsService {
         
         List<DailyUsageStatEntity> rows = dailyUsageRepository.findByGroupIdAndPeriodIdAndDateBetween(
             groupId, targetPeriodId, periodStart.toLocalDate(), periodEnd.toLocalDate());
-        
-        List<MemberUsageStat> members = isArchived 
-            ? buildArchivedMembers(groupId, targetPeriodId, allActive, visibleMembers, users, rows, resourceType)
-            : buildCurrentMembers(visibleMembers, users, rows, resourceType);
+
+        List<MemberUsageStat> members;
+        if (isArchived && rows.isEmpty()) {
+            members = buildArchivedMembersFromTotals(
+                groupId, targetPeriodId, allActive, visibleMembers, users, resourceType);
+        } else {
+            members = buildMembersFromDaily(visibleMembers, users, rows, resourceType);
+        }
         
         return new StatisticsResponse(groupId, targetPeriodId, periodStart, periodEnd, isArchived, members);
     }
@@ -142,7 +146,7 @@ public class GroupStatisticsService {
         return subscribed || archivedRepository.findByGroupIdAndPeriodId(groupId, targetPeriodId).isPresent();
     }
 
-    private List<MemberUsageStat> buildCurrentMembers(
+    private List<MemberUsageStat> buildMembersFromDaily(
             List<GroupMemberEntity> visibleMembers,
             Map<Long, UserEntity> users,
             List<DailyUsageStatEntity> rows,
@@ -180,13 +184,12 @@ public class GroupStatisticsService {
         return result;
     }
 
-    private List<MemberUsageStat> buildArchivedMembers(
+    private List<MemberUsageStat> buildArchivedMembersFromTotals(
             Long groupId,
             long targetPeriodId,
             List<GroupMemberEntity> allActive,
             List<GroupMemberEntity> visibleMembers,
             Map<Long, UserEntity> users,
-            List<DailyUsageStatEntity> rows,
             ResourceType resourceType) {
         ArchivedPeriodUsageStatEntity archive = archivedRepository
             .findByGroupIdAndPeriodId(groupId, targetPeriodId)
@@ -199,29 +202,13 @@ public class GroupStatisticsService {
             ? 0d
             : (archive.getTotalMinutes() == null ? 0d : archive.getTotalMinutes().doubleValue());
 
-        Map<Long, double[]> weights = new HashMap<>();
-        for (DailyUsageStatEntity row : rows) {
-            if (resourceType != null && row.getResourceType() != resourceType) {
-                continue;
-            }
-            double[] weight = weights.computeIfAbsent(row.getUserId(), k -> new double[2]);
-            if (row.getResourceType() == ResourceType.TRAFFIC) {
-                weight[0] += amount(row);
-            } else {
-                weight[1] += amount(row);
-            }
-        }
-
-        double trafficWeight = weights.values().stream().mapToDouble(w -> w[0]).sum();
-        double minutesWeight = weights.values().stream().mapToDouble(w -> w[1]).sum();
         int activeCount = Math.max(allActive.size(), 1);
+        double trafficPerMember = groupTraffic / activeCount;
+        long minutesPerMember = Math.round(groupMinutes / activeCount);
 
         List<MemberUsageStat> result = new ArrayList<>();
         for (GroupMemberEntity member : visibleMembers) {
-            double[] weight = weights.getOrDefault(member.getUserId(), new double[2]);
-            double traffic = distribute(groupTraffic, weight[0], trafficWeight, activeCount);
-            double minutes = distribute(groupMinutes, weight[1], minutesWeight, activeCount);
-            result.add(toMemberStat(member, users, traffic, Math.round(minutes), List.of()));
+            result.add(toMemberStat(member, users, trafficPerMember, minutesPerMember, List.of()));
         }
         return result;
     }
@@ -232,16 +219,6 @@ public class GroupStatisticsService {
     
     private static double amount(DailyUsageStatEntity row) {
         return amount(row.getAmount());
-    }
-
-    private static double distribute(double total, double weight, double totalWeight, int memberCount) {
-        if (total == 0d) {
-            return 0d;
-        }
-        if (totalWeight > 0d) {
-            return total * weight / totalWeight;
-        }
-        return total / memberCount;
     }
 
     private static MemberUsageStat toMemberStat(

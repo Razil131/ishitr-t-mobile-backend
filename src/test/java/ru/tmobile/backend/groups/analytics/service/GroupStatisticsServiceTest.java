@@ -196,7 +196,7 @@ class GroupStatisticsServiceTest {
     }
 
     @Test
-    void getStatisticsArchivedPeriodReturnsEmptyDailyAndDistributedTotals() {
+    void getStatisticsArchivedPeriodReturnsDailyBreakdown() {
         when(clock.instant()).thenReturn(now().toInstant());
         when(groupRepo.findById(5L)).thenReturn(Optional.of(group(5L, 1L)));
         when(memberRepo.findByGroupIdAndUserIdAndStatus(5L, 2L, MemberStatus.ACTIVE))
@@ -223,8 +223,40 @@ class GroupStatisticsServiceTest {
         assertEquals(10L, result.periodId());
         assertEquals(1, result.members().size());
         assertEquals(2L, result.members().get(0).userId());
-        assertEquals(2.5d, result.members().get(0).totalTrafficGb());
-        assertEquals(25L, result.members().get(0).totalMinutes());
+        assertEquals(1d, result.members().get(0).totalTrafficGb());
+        assertEquals(10L, result.members().get(0).totalMinutes());
+        assertEquals(1, result.members().get(0).daily().size());
+        assertEquals(LocalDate.of(2026, 10, 10), result.members().get(0).daily().get(0).date());
+        assertEquals(1d, result.members().get(0).daily().get(0).trafficGb());
+        assertEquals(10L, result.members().get(0).daily().get(0).minutes());
+    }
+
+    @Test
+    void getStatisticsArchivedPeriodFallsBackToArchiveTotalsWithoutDailyRows() {
+        when(clock.instant()).thenReturn(now().toInstant());
+        when(groupRepo.findById(5L)).thenReturn(Optional.of(group(5L, 1L)));
+        when(memberRepo.findByGroupIdAndUserIdAndStatus(5L, 2L, MemberStatus.ACTIVE))
+            .thenReturn(Optional.of(member(5L, 2L, MemberRole.MEMBER)));
+
+        List<GroupMemberEntity> active = List.of(
+            member(5L, 1L, MemberRole.OWNER),
+            member(5L, 2L, MemberRole.MEMBER));
+        when(memberRepo.findByGroupIdAndStatus(5L, MemberStatus.ACTIVE)).thenReturn(active);
+        when(userRepo.findByIdIn(List.of(1L, 2L))).thenReturn(List.of(user(1L), user(2L)));
+        when(dailyRepo.findByGroupIdAndPeriodIdAndDateBetween(
+            5L, 10L, LocalDate.of(2026, 10, 1), LocalDate.of(2026, 10, 31)))
+            .thenReturn(List.of());
+        when(archiveRepo.findByGroupIdAndPeriodId(5L, 10L))
+            .thenReturn(Optional.of(archive(5L, 10L, 100L, 10d)));
+
+        StatisticsResponse result = svc.getStatistics(5L, 2L, 10L, null);
+
+        assertTrue(result.isArchived());
+        assertEquals(10L, result.periodId());
+        assertEquals(1, result.members().size());
+        assertEquals(2L, result.members().get(0).userId());
+        assertEquals(5d, result.members().get(0).totalTrafficGb());
+        assertEquals(50L, result.members().get(0).totalMinutes());
         assertTrue(result.members().get(0).daily().isEmpty());
     }
 
